@@ -50,6 +50,18 @@ test('unload script carries the payload hash and not the keys directory', () => 
   assert.equal(command.includes(keysDir), false);
 });
 
+test('refuses a short manager token before writing users', () => {
+  const usersFile = path.join(os.tmpdir(), `shirudo-short-${process.pid}.json`);
+  assert.throws(() => createApp({
+    hosts: hosts(),
+    token: 'too-short',
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile
+  }), /MANAGER_TOKEN/);
+  assert.equal(fs.existsSync(usersFile), false);
+});
+
 function listen(handler) {
   const server = http.createServer((req, res) => {
     handler(req, res).catch((err) => {
@@ -78,13 +90,15 @@ async function call(server, method, urlPath, { token = 'test-token-value-1', bod
 
 test('status, load, and unload round-trip through a fake ssh', async () => {
   const log = path.join(os.tmpdir(), `shirudo-mgr-${process.pid}.log`);
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-ssh.json`);
   fs.writeFileSync(log, '');
   const app = createApp({
     hosts: hosts(),
     token: 'test-token-value-1',
     identity: '/tmp/not-a-real-key',
     sshBin: process.execPath,
-    run: undefined
+    run: undefined,
+    usersFile
   });
   const original = process.env.SHIRUDO_FAKE_LOG;
   process.env.SHIRUDO_FAKE_LOG = log;
@@ -98,6 +112,7 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     token: 'test-token-value-1',
     identity: path.join(here, 'tests', 'fake-ssh.js'),
     sshBin: process.execPath,
+    usersFile,
     run: (options) => runRemote({
       ...options,
       sshBin: process.execPath,
@@ -117,20 +132,31 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     token: 'test-token-value-1',
     identity: wrapper,
     sshBin: wrapper,
+    usersFile,
     run: (options) => runRemote({ ...options, sshBin: wrapper })
   });
   const server = await listen(live);
   try {
+    const session = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    assert.equal(session.status, 200);
+    assert.equal(session.body.username, 'admin');
+    assert.equal(session.body.role, 'admin');
+    const token = session.body.token;
+
     const denied = await call(server, 'GET', '/api/hosts', { token: 'nope-nope-nope-no' });
     assert.equal(denied.status, 401);
 
-    const state = await call(server, 'GET', '/api/hosts/kore/state');
+    const state = await call(server, 'GET', '/api/hosts/kore/state', { token });
     assert.equal(state.status, 200);
     assert.equal(state.body.status, 'ok');
     assert.equal(state.body.unloadable[0].name, 'basic');
     assert.equal(JSON.stringify(state.body).includes(keysDir), false);
 
     const loaded = await call(server, 'POST', '/api/hosts/kore/load', {
+      token,
       contentType: 'application/octet-stream',
       body: Buffer.from('signed-load')
     });
@@ -138,6 +164,7 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     assert.match(loaded.body.report, /loaded/);
 
     const unloaded = await call(server, 'POST', '/api/hosts/kore/unload', {
+      token,
       contentType: 'application/json',
       body: JSON.stringify({ name: 'basic', payloadSha256: 'ab'.repeat(32) })
     });
@@ -146,6 +173,7 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     assert.equal(JSON.stringify(unloaded.body).includes(keysDir), false);
 
     const badName = await call(server, 'POST', '/api/hosts/kore/unload', {
+      token,
       contentType: 'application/json',
       body: JSON.stringify({ name: 'basic;rm', payloadSha256: 'ab'.repeat(32) })
     });
@@ -156,5 +184,190 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     else process.env.SHIRUDO_FAKE_LOG = original;
     fs.rmSync(wrapper, { force: true });
     fs.rmSync(log, { force: true });
+    fs.rmSync(usersFile, { force: true });
+  }
+});
+
+test('login failure, viewer load, admin users, and last admin', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shirudo-auth-'));
+  const usersFile = path.join(dir, 'users.json');
+  const password = 'test-token-value-1';
+  const server = await listen(createApp({
+    hosts: hosts(),
+    token: password,
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile
+  }));
+  try {
+    const home = await fetch(`http://127.0.0.1:${server.address().port}/`);
+    const html = await home.text();
+    assert.equal(home.status, 200);
+    assert.match(html, /id="username"/);
+    assert.match(html, /id="password"/);
+    assert.equal(html.includes('Manager token'), false);
+
+    const wrong = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'not-the-admin-password' })
+    });
+    const unknown = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'nobody', password: 'not-the-admin-password' })
+    });
+    assert.equal(wrong.status, 401);
+    assert.equal(unknown.status, 401);
+    assert.deepEqual(wrong.body, { error: 'unauthorized' });
+    assert.deepEqual(unknown.body, wrong.body);
+
+    const session = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password })
+    });
+    assert.equal(session.status, 200);
+    assert.equal(session.body.username, 'admin');
+    assert.equal(session.body.role, 'admin');
+    assert.match(session.body.token, /^[0-9a-f]{64}$/);
+    assert.equal(Object.hasOwn(session.body, 'hash'), false);
+    const token = session.body.token;
+
+    const me = await call(server, 'GET', '/api/me', { token });
+    assert.deepEqual(me.body, { username: 'admin', role: 'admin' });
+
+    const created = await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    assert.equal(created.status, 200);
+    assert.deepEqual(created.body, { username: 'viewer1', role: 'viewer', disabled: false });
+
+    const duplicate = await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    assert.equal(duplicate.status, 409);
+
+    const listed = await call(server, 'GET', '/api/users', { token });
+    assert.equal(listed.status, 200);
+    for (const user of listed.body) {
+      assert.deepEqual(Object.keys(user).sort(), ['disabled', 'role', 'username']);
+    }
+
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    assert.equal(viewerLogin.status, 200);
+    const viewerToken = viewerLogin.body.token;
+    const viewerHosts = await call(server, 'GET', '/api/hosts', { token: viewerToken });
+    assert.equal(viewerHosts.status, 200);
+    const forbiddenLoad = await call(server, 'POST', '/api/hosts/kore/load', {
+      token: viewerToken,
+      contentType: 'application/octet-stream',
+      body: Buffer.from('signed-load')
+    });
+    assert.equal(forbiddenLoad.status, 403);
+    assert.deepEqual(forbiddenLoad.body, { error: 'forbidden' });
+    const viewerUsers = await call(server, 'GET', '/api/users', { token: viewerToken });
+    assert.equal(viewerUsers.status, 403);
+    assert.deepEqual(viewerUsers.body, { error: 'forbidden' });
+
+    await call(server, 'PATCH', '/api/users/viewer1', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ disabled: true })
+    });
+    const disabledLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    assert.equal(disabledLogin.status, 401);
+    assert.deepEqual(disabledLogin.body, { error: 'unauthorized' });
+
+    const demote = await call(server, 'PATCH', '/api/users/admin', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ role: 'viewer' })
+    });
+    assert.equal(demote.status, 400);
+    assert.equal(demote.body.error, 'cannot change the last enabled admin');
+    const disable = await call(server, 'PATCH', '/api/users/admin', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ disabled: true })
+    });
+    assert.equal(disable.status, 400);
+    const remove = await call(server, 'DELETE', '/api/users/admin', { token });
+    assert.equal(remove.status, 400);
+    assert.equal(remove.body.error, 'cannot change the last enabled admin');
+
+    const second = await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'root2', password: 'second-admin-password', role: 'admin' })
+    });
+    assert.equal(second.status, 200);
+    const demoted = await call(server, 'PATCH', '/api/users/admin', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ role: 'viewer' })
+    });
+    assert.equal(demoted.status, 200);
+    assert.equal(demoted.body.role, 'viewer');
+    const rootLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'root2', password: 'second-admin-password' })
+    });
+    assert.equal(rootLogin.status, 200);
+    const keepLast = await call(server, 'DELETE', '/api/users/root2', { token: rootLogin.body.token });
+    assert.equal(keepLast.status, 400);
+
+    const loggedOut = await call(server, 'DELETE', '/api/logout', { token });
+    assert.equal(loggedOut.status, 200);
+    const after = await call(server, 'GET', '/api/me', { token });
+    assert.equal(after.status, 401);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restart does not rewrite an existing admin password', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shirudo-keep-'));
+  const usersFile = path.join(dir, 'users.json');
+  const first = 'test-token-value-1';
+  const second = 'another-token-value-2';
+  createApp({
+    hosts: hosts(),
+    token: first,
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile
+  });
+  const snapshot = fs.readFileSync(usersFile);
+  const server = await listen(createApp({
+    hosts: hosts(),
+    token: second,
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile
+  }));
+  try {
+    assert.equal(fs.readFileSync(usersFile).equals(snapshot), true);
+    const kept = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: first })
+    });
+    assert.equal(kept.status, 200);
+    const replaced = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: second })
+    });
+    assert.equal(replaced.status, 401);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

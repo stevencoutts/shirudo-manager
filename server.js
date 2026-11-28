@@ -4,8 +4,20 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  createUser,
+  hashPassword,
+  isLastEnabledAdmin,
+  loadOrBootstrap,
+  passwordMatches,
+  publicUser,
+  ROLES,
+  saveUsers,
+  USERNAME_RE
+} from './accounts.js';
+import {
   SHA_RE,
   NAME_RE,
+  bad,
   check,
   loadHosts,
   targetByName,
@@ -22,18 +34,78 @@ import { runRemote } from './ssh.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(root, 'public');
 const MAX_UPATCH = 5 * 1024 * 1024;
+const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
+export function createApp({ hosts, token, identity, sshBin, run = runRemote, usersFile } = {}) {
   if (!token || token.length < 16) throw new Error('MANAGER_TOKEN must be at least 16 characters');
+  const usersPath = usersFile || process.env.USERS_FILE || path.join(root, 'config', 'users.json');
+  let users = loadOrBootstrap(usersPath, token);
+  const sessions = [];
   const secrets = [hosts.operator.keysDir];
 
-  function authorized(req) {
+  function persist(next) {
+    saveUsers(usersPath, next);
+    users = next;
+  }
+
+  function findUser(username) {
+    return users.find((item) => item.username === username) || null;
+  }
+
+  function bearer(req) {
     const header = req.headers.authorization || '';
-    const provided = header.startsWith('Bearer ') ? header.slice(7) : '';
-    const a = Buffer.from(provided);
-    const b = Buffer.from(token);
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
+    return header.startsWith('Bearer ') ? header.slice(7) : '';
+  }
+
+  function sweep(now) {
+    for (let i = sessions.length - 1; i >= 0; i--) {
+      if (sessions[i].expires <= now) sessions.splice(i, 1);
+    }
+  }
+
+  function takeSession(raw, { revoke = false } = {}) {
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    const digest = crypto.createHash('sha256').update(raw).digest();
+    const now = Date.now();
+    sweep(now);
+    let found = null;
+    for (let i = sessions.length - 1; i >= 0; i--) {
+      const session = sessions[i];
+      if (session.digest.length === digest.length && crypto.timingSafeEqual(session.digest, digest)) {
+        found = session;
+        if (revoke) sessions.splice(i, 1);
+      }
+    }
+    return found;
+  }
+
+  function issue(user) {
+    sweep(Date.now());
+    const raw = crypto.randomBytes(32).toString('hex');
+    sessions.push({
+      digest: crypto.createHash('sha256').update(raw).digest(),
+      username: user.username,
+      role: user.role,
+      expires: Date.now() + SESSION_MS
+    });
+    return raw;
+  }
+
+  function actorFrom(req) {
+    const raw = bearer(req);
+    const session = takeSession(raw);
+    if (!session) return null;
+    const user = findUser(session.username);
+    if (!user || user.disabled) {
+      takeSession(raw, { revoke: true });
+      return null;
+    }
+    session.role = user.role;
+    return user;
+  }
+
+  function allowed(user, roles) {
+    return roles.includes(user.role);
   }
 
   async function remote(endpoint, script, input) {
@@ -81,6 +153,15 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
     });
   }
 
+  async function readJson(req) {
+    const raw = (await readBody(req, 8192)).toString('utf8');
+    const data = JSON.parse(raw || '{}');
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw bad('json body is invalid');
+    }
+    return data;
+  }
+
   function counterMap(block) {
     const counters = block?.counters;
     if (!counters || typeof counters !== 'object') return {};
@@ -117,19 +198,95 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
     };
   }
 
+  async function login(req, res) {
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (err) {
+      if (err.status === 413) throw err;
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    const username = typeof body.username === 'string' ? body.username : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const user = findUser(username);
+    const matches = passwordMatches(password, user);
+    if (!user || user.disabled || !matches) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(res, 200, { token: issue(user), username: user.username, role: user.role });
+  }
+
+  function requireKnownUser(name) {
+    const user = findUser(name);
+    if (!user) throw bad('unknown user', 404);
+    return user;
+  }
+
+  function applyPatch(user, body) {
+    if (body.role === undefined && body.disabled === undefined && body.password === undefined) {
+      throw bad('nothing to update');
+    }
+    let role = user.role;
+    let disabled = user.disabled;
+    let hash = user.hash;
+    let salt = user.salt;
+    if (body.role !== undefined) {
+      if (!ROLES.has(body.role)) throw bad('role is invalid');
+      role = body.role;
+    }
+    if (body.disabled !== undefined) {
+      if (typeof body.disabled !== 'boolean') throw bad('disabled must be boolean');
+      disabled = body.disabled;
+    }
+    if (isLastEnabledAdmin(users, user) && (role !== 'admin' || disabled)) {
+      throw bad('cannot change the last enabled admin');
+    }
+    if (body.password !== undefined) {
+      const hashed = hashPassword(body.password);
+      hash = hashed.hash;
+      salt = hashed.salt;
+    }
+    const updated = { id: user.id, username: user.username, role, disabled, hash, salt };
+    persist(users.map((item) => item.username === user.username ? updated : item));
+    return updated;
+  }
+
   return async function handle(req, res) {
     try {
       const url = new URL(req.url, 'http://manager.local');
-      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/app.js' || url.pathname === '/style.css')) {
-        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-        const body = fs.readFileSync(path.join(publicDir, file));
-        const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
-        res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store' });
+      if (req.method === 'GET' && url.pathname === '/LICENSE') {
+        const body = fs.readFileSync(path.join(root, 'LICENSE'));
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         res.end(body);
         return;
       }
-      if (!authorized(req)) {
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/app.js' || url.pathname === '/style.css' || url.pathname === '/favicon.svg' || url.pathname === '/couttsnet-logo.png')) {
+        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+        const body = fs.readFileSync(path.join(publicDir, file));
+        const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.png') ? 'image/png' : 'text/html';
+        const contentType = type === 'image/png' ? type : `${type}; charset=utf-8`;
+        res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
+        res.end(body);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/login') {
+        await login(req, res);
+        return;
+      }
+      const actor = actorFrom(req);
+      if (!actor) {
         json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (req.method === 'DELETE' && url.pathname === '/api/logout') {
+        takeSession(bearer(req), { revoke: true });
+        json(res, 200, { ok: true });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/me') {
+        json(res, 200, { username: actor.username, role: actor.role });
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/hosts') {
@@ -143,15 +300,23 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
       }
       const loadMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/load$/);
       if (req.method === 'POST' && loadMatch) {
+        if (!allowed(actor, ['operator', 'admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
         const target = targetByName(hosts, loadMatch[1]);
         const file = await readBody(req, MAX_UPATCH);
-        if (!file.length) throw Object.assign(new Error('choose a signed upatch'), { status: 400 });
+        if (!file.length) throw bad('choose a signed upatch');
         const result = await remote(target, loadScript(target.shirudo), file);
         json(res, 200, { report: result.stdout.toString('utf8'), stderr: result.stderr });
         return;
       }
       const unloadMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/unload$/);
       if (req.method === 'POST' && unloadMatch) {
+        if (!allowed(actor, ['operator', 'admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
         const target = targetByName(hosts, unloadMatch[1]);
         const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
         const name = check(body.name, NAME_RE, 'upatch name is invalid');
@@ -162,10 +327,44 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
           sha,
           keysB64: Buffer.from(hosts.operator.keysDir).toString('base64')
         }));
-        if (!signed.stdout.length) throw Object.assign(new Error('operator returned an empty unload upatch'), { status: 502 });
+        if (!signed.stdout.length) throw bad('operator returned an empty unload upatch', 502);
         const applied = await remote(target, unloadApplyScript(target.shirudo), signed.stdout);
         json(res, 200, { report: applied.stdout.toString('utf8'), stderr: redact(`${signed.stderr}\n${applied.stderr}`, secrets) });
         return;
+      }
+      if (url.pathname === '/api/users' || url.pathname.startsWith('/api/users/')) {
+        if (!allowed(actor, ['admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/users') {
+          json(res, 200, users.map(publicUser));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/users') {
+          const body = await readJson(req);
+          const username = body.username;
+          if (typeof username !== 'string' || !USERNAME_RE.test(username)) throw bad('username is invalid');
+          if (!ROLES.has(body.role)) throw bad('role is invalid');
+          if (findUser(username)) throw bad('username already exists', 409);
+          const created = createUser(username, body.role, body.password);
+          persist([...users, created]);
+          json(res, 200, publicUser(created));
+          return;
+        }
+        const named = url.pathname.match(/^\/api\/users\/([a-z][a-z0-9_-]{0,31})$/);
+        if (named && (req.method === 'PATCH' || req.method === 'DELETE')) {
+          const user = requireKnownUser(named[1]);
+          if (req.method === 'DELETE') {
+            if (isLastEnabledAdmin(users, user)) throw bad('cannot change the last enabled admin');
+            persist(users.filter((item) => item.username !== user.username));
+            json(res, 200, { ok: true });
+            return;
+          }
+          const updated = applyPatch(user, await readJson(req));
+          json(res, 200, publicUser(updated));
+          return;
+        }
       }
       json(res, 404, { error: 'not found' });
     } catch (err) {
@@ -185,7 +384,8 @@ export function start(options = {}) {
     token,
     identity,
     sshBin: options.sshBin ?? process.env.SSH_BIN ?? 'ssh',
-    run: options.run
+    run: options.run,
+    usersFile: options.usersFile ?? process.env.USERS_FILE
   });
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {

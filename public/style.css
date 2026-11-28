@@ -46,20 +46,35 @@ header {
   z-index: 2;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 28px;
   width: 100%;
   padding: 18px var(--pad);
   background: linear-gradient(var(--black), rgba(7, 8, 11, 0.88) 70%, transparent);
   backdrop-filter: blur(8px);
 }
+.header-end { margin-left: auto; display: flex; align-items: center; min-width: 0; }
 .mark, .mark-side { margin: 0; display: flex; align-items: center; gap: 10px; }
 .mark-side { color: var(--note); font-size: 15px; }
+.mark-side[hidden], #session[hidden] { display: none; }
+.view-menu:not([hidden]) { display: flex; align-items: center; gap: 22px; }
+button.view-item {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 2px 0 5px;
+  color: var(--note);
+  border-bottom: 1px solid transparent;
+}
+button.view-item[hidden] { display: none; }
+button.view-item:hover { background: transparent; color: var(--white); }
+button.view-item[aria-current="page"] { color: var(--white); border-bottom-color: var(--line-strong); }
+button.view-item:focus-visible { outline: 1px solid var(--line-strong); outline-offset: 6px; }
 .page {
   position: relative;
   z-index: 1;
   width: min(1120px, calc(100% - var(--pad) * 2));
   margin: 0 auto;
-  padding: 108px 0 80px;
+  padding: 108px 0 112px;
 }
 .panel {
   background: var(--panel);
@@ -111,15 +126,20 @@ label {
   color: var(--note);
 }
 .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
-input[type="password"] {
-  width: min(360px, 100%);
+input[type="text"], input[type="password"], select {
   background: var(--field);
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   padding: 10px 14px;
   outline: none;
 }
-input[type="password"]:focus { border-color: var(--ok); }
+input[type="text"], input[type="password"] { width: min(360px, 100%); }
+input[type="text"]:focus, input[type="password"]:focus, select:focus { border-color: var(--ok); }
+.session-line { margin: 0; gap: 16px; flex-wrap: nowrap; }
+.session-line .who { margin: 0; color: var(--note); white-space: nowrap; }
+#users .upatch { flex-wrap: wrap; }
+#users .upatch .meta { flex: 1; min-width: 8rem; }
+#users .upatch button { margin-left: 0; }
 input::placeholder { color: #5c6370; }
 input[type="file"] { width: min(280px, 100%); color: var(--gray); }
 input[type="file"]::file-selector-button {
@@ -305,6 +325,20 @@ button.cond-top:hover { background: transparent; opacity: 0.8; }
 .upatch .meta p { margin: 2px 0 0; color: var(--note); font-weight: 400; }
 .sha { font: 15px/1.3 ui-monospace, "SFMono-Regular", Menlo, monospace; letter-spacing: 0; color: var(--gray); }
 .upatch button { margin-left: auto; }
+.upatch-chip.loaded,
+.upatch.loaded {
+  color: var(--ok);
+  border-color: rgba(157, 250, 206, 0.4);
+  background: rgba(157, 250, 206, 0.08);
+}
+.upatch-chip.loaded .icon,
+.upatch.loaded .glyph {
+  color: var(--ok);
+}
+.upatch.loaded .glyph {
+  border-color: rgba(157, 250, 206, 0.4);
+  background: rgba(157, 250, 206, 0.08);
+}
 .error { color: var(--error); margin-top: 16px; }
 pre {
   margin: 16px 0 0;
@@ -319,9 +353,44 @@ pre {
 }
 .actions { margin-top: 4px; }
 .reading { color: var(--note); }
+.site-footer {
+  position: fixed;
+  z-index: 2;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  padding: 8px 16px;
+  background: rgba(7, 8, 11, 0.78);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  backdrop-filter: blur(8px);
+  color: var(--note);
+  font-size: 15px;
+  line-height: 1.2;
+}
+.site-footer a {
+  color: var(--gray);
+  text-decoration: none;
+}
+.site-footer a:hover { color: var(--white); }
+.footer-logo { display: inline-flex; line-height: 0; }
+.footer-logo img { display: block; height: 28px; width: auto; }
+.footer-name { color: var(--white); }
 @media (max-width: 800px) {
   :root { --pad: 20px; }
   .page { width: min(1120px, calc(100% - 32px)); padding-top: 96px; }
+  header { flex-wrap: wrap; row-gap: 12px; }
+  body.signed-in .header-end { flex: 0 0 auto; }
+  body.signed-in .view-menu:not([hidden]) { order: 3; flex-basis: 100%; }
+  body.signed-in .page { padding-top: 148px; }
   h1 { font-size: 32px; }
   h2 { font-size: 26px; }
   .cond-grid { grid-template-columns: 1fr; }

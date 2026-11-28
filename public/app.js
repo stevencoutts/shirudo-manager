@@ -1,18 +1,101 @@
-const tokenInput = document.querySelector('#token');
+const usernameInput = document.querySelector('#username');
+const passwordInput = document.querySelector('#password');
+const unlock = document.querySelector('#unlock');
 const login = document.querySelector('#login');
 const loginError = document.querySelector('#login-error');
 const board = document.querySelector('#board');
-const saved = sessionStorage.getItem('shirudoManagerToken') || '';
-tokenInput.value = saved;
+const viewMenu = document.querySelector('#view-menu');
+const sessionSlot = document.querySelector('#session');
+const markSide = document.querySelector('#mark-side');
+let sessionRole = '';
+let quietUnauthorized = false;
 
-document.querySelector('#unlock').addEventListener('click', () => openBoard());
-tokenInput.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') openBoard();
+viewMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-view]');
+  if (!button || button.hidden) return;
+  showView(button.dataset.view);
 });
-if (saved) openBoard();
+
+unlock.addEventListener('click', () => submitLogin());
+usernameInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') submitLogin();
+});
+passwordInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') submitLogin();
+});
+if (sessionStorage.getItem('shirudoManagerToken')) {
+  quietUnauthorized = true;
+  openBoard();
+}
+
+function sessionToken() {
+  return sessionStorage.getItem('shirudoManagerToken') || '';
+}
+
+function canOperate() {
+  return sessionRole === 'operator' || sessionRole === 'admin';
+}
 
 function authHeaders() {
-  return { Authorization: `Bearer ${tokenInput.value}` };
+  return { Authorization: `Bearer ${sessionToken()}` };
+}
+
+function clearHeader() {
+  document.body.classList.remove('signed-in');
+  viewMenu.hidden = true;
+  viewMenu.querySelector('[data-view="users"]').hidden = true;
+  for (const button of viewMenu.querySelectorAll('[data-view]')) button.removeAttribute('aria-current');
+  sessionSlot.hidden = true;
+  sessionSlot.replaceChildren();
+  markSide.hidden = false;
+}
+
+function showView(name) {
+  const usersItem = viewMenu.querySelector('[data-view="users"]');
+  if (name === 'users' && usersItem.hidden) name = 'hosts';
+  const hosts = document.querySelector('#hosts-view');
+  const users = document.querySelector('#users-view');
+  if (hosts) hosts.hidden = name !== 'hosts';
+  if (users) users.hidden = name !== 'users';
+  for (const button of viewMenu.querySelectorAll('[data-view]')) {
+    if (button.hidden) continue;
+    if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function mountSession(me) {
+  document.body.classList.add('signed-in');
+  viewMenu.hidden = false;
+  viewMenu.querySelector('[data-view="users"]').hidden = me.role !== 'admin';
+  markSide.hidden = true;
+  sessionSlot.hidden = false;
+  sessionSlot.replaceChildren();
+  const who = document.createElement('p');
+  who.className = 'who';
+  who.textContent = `${me.username} · ${me.role}`;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Sign out';
+  button.addEventListener('click', () => signOut());
+  sessionSlot.append(who, button);
+  showView('hosts');
+}
+
+function forceLogin(message) {
+  sessionStorage.removeItem('shirudoManagerToken');
+  sessionRole = '';
+  passwordInput.value = '';
+  clearHeader();
+  login.hidden = false;
+  board.hidden = true;
+  if (message) {
+    loginError.hidden = false;
+    loginError.textContent = message;
+  } else {
+    loginError.hidden = true;
+    loginError.textContent = '';
+  }
 }
 
 async function api(path, options = {}) {
@@ -23,8 +106,52 @@ async function api(path, options = {}) {
   const text = await response.text();
   let body = {};
   if (text) body = JSON.parse(text);
+  if (response.status === 401) {
+    const quiet = quietUnauthorized;
+    quietUnauthorized = false;
+    forceLogin(quiet ? '' : (body.error || 'unauthorized'));
+    throw new Error(body.error || 'unauthorized');
+  }
   if (!response.ok) throw new Error(body.error || `request failed (${response.status})`);
   return body;
+}
+
+async function submitLogin() {
+  loginError.hidden = true;
+  quietUnauthorized = false;
+  unlock.disabled = true;
+  try {
+    const response = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: usernameInput.value.trim(),
+        password: passwordInput.value
+      })
+    });
+    const text = await response.text();
+    const body = text ? JSON.parse(text) : {};
+    if (!response.ok || !body.token) throw new Error(body.error || 'unauthorized');
+    sessionStorage.setItem('shirudoManagerToken', body.token);
+    passwordInput.value = '';
+    await openBoard();
+  } catch (err) {
+    forceLogin(err.message);
+  } finally {
+    unlock.disabled = false;
+  }
+}
+
+async function signOut() {
+  const token = sessionToken();
+  sessionStorage.removeItem('shirudoManagerToken');
+  if (token) {
+    await fetch('/api/logout', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    }).catch(() => {});
+  }
+  forceLogin('');
 }
 
 function verdictClass(status) {
@@ -133,19 +260,34 @@ function toneClass(value) {
 async function openBoard() {
   loginError.hidden = true;
   try {
+    const me = await api('/api/me');
+    quietUnauthorized = false;
+    sessionRole = me.role;
     const data = await api('/api/hosts');
-    sessionStorage.setItem('shirudoManagerToken', tokenInput.value);
     login.hidden = true;
     board.hidden = false;
-    board.replaceChildren();
+    const hostsView = document.createElement('div');
+    hostsView.id = 'hosts-view';
+    board.replaceChildren(hostsView);
+    if (me.role === 'admin') {
+      const usersView = document.createElement('div');
+      usersView.id = 'users-view';
+      usersView.hidden = true;
+      usersView.append(usersCard());
+      board.append(usersView);
+    }
+    mountSession(me);
+    if (me.role === 'admin') await renderUsers();
     for (const target of data.targets) {
       const card = document.createElement('article');
       card.className = 'card';
       card.dataset.host = target.name;
-      board.append(card);
+      hostsView.append(card);
       await renderHost(card, target.name);
     }
   } catch (err) {
+    if (!sessionStorage.getItem('shirudoManagerToken')) return;
+    clearHeader();
     login.hidden = false;
     board.hidden = true;
     loginError.hidden = false;
@@ -202,7 +344,7 @@ async function renderHost(card, name) {
   const loadedUpaches = (state.upatches || []).filter((upatch) => upatch.loaded === true);
   for (const upatch of loadedUpaches) {
     const chip = document.createElement('span');
-    chip.className = 'upatch-chip';
+    chip.className = upatch.loaded === true ? 'upatch-chip loaded' : 'upatch-chip';
     const label = document.createElement('span');
     label.textContent = upatch.name || '';
     chip.append(svg('shield'), label);
@@ -292,7 +434,7 @@ async function renderHost(card, name) {
   }
   for (const upatch of state.upatches) {
     const row = document.createElement('div');
-    row.className = 'upatch';
+    row.className = upatch.loaded === true ? 'upatch loaded' : 'upatch';
     const meta = document.createElement('div');
     meta.className = 'meta';
     const label = document.createElement('strong');
@@ -304,7 +446,7 @@ async function renderHost(card, name) {
     detail.append(document.createTextNode(`${upatch.loaded ? 'loaded' : 'not loaded'} · ${upatch.type || ''} · `), sha);
     meta.append(label, detail);
     row.append(glyph(upatch.type === 'load' ? 'upload' : 'layers'), meta);
-    if (unloadable.has(`${upatch.name}:${upatch.payload_sha256}`)) {
+    if (canOperate() && unloadable.has(`${upatch.name}:${upatch.payload_sha256}`)) {
       const button = buttonWithIcon('Unload', 'unload', 'warn');
       button.addEventListener('click', () => unload(card, name, upatch, button));
       row.append(button);
@@ -314,19 +456,28 @@ async function renderHost(card, name) {
   upatches.body.append(list);
   body.append(upatches.button, upatches.body);
 
-  const loadFold = fold('Load');
-  const actions = document.createElement('div');
-  actions.className = 'actions row';
-  const file = document.createElement('input');
-  file.type = 'file';
-  file.accept = '.upatch,application/octet-stream';
-  const load = buttonWithIcon('Load upatch', 'upload', 'primary');
-  load.addEventListener('click', () => loadUpatch(card, name, file, load));
-  const refresh = buttonWithIcon('Refresh', 'refresh');
-  refresh.addEventListener('click', () => renderHost(card, name));
-  actions.append(file, load, refresh);
-  loadFold.body.append(actions);
-  body.append(loadFold.button, loadFold.body);
+  if (canOperate()) {
+    const loadFold = fold('Load');
+    const actions = document.createElement('div');
+    actions.className = 'actions row';
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = '.upatch,application/octet-stream';
+    const load = buttonWithIcon('Load upatch', 'upload', 'primary');
+    load.addEventListener('click', () => loadUpatch(card, name, file, load));
+    const refresh = buttonWithIcon('Refresh', 'refresh');
+    refresh.addEventListener('click', () => renderHost(card, name));
+    actions.append(file, load, refresh);
+    loadFold.body.append(actions);
+    body.append(loadFold.button, loadFold.body);
+  } else {
+    const actions = document.createElement('div');
+    actions.className = 'actions row';
+    const refresh = buttonWithIcon('Refresh', 'refresh');
+    refresh.addEventListener('click', () => renderHost(card, name));
+    actions.append(refresh);
+    body.append(actions);
+  }
 
   const output = document.createElement('pre');
   output.hidden = true;
@@ -401,4 +552,162 @@ function showOutput(card, text) {
   const output = card.querySelector('pre');
   output.hidden = false;
   output.textContent = text;
+}
+
+function usersCard() {
+  const card = document.createElement('article');
+  card.className = 'card panel';
+  card.id = 'users';
+  const title = document.createElement('h2');
+  title.textContent = 'Users';
+  const list = document.createElement('div');
+  list.className = 'upatch-list';
+  list.id = 'user-list';
+  const error = document.createElement('p');
+  error.className = 'error';
+  error.id = 'users-error';
+  error.hidden = true;
+  const add = fold('Add user');
+  const name = document.createElement('input');
+  name.type = 'text';
+  name.autocomplete = 'off';
+  name.spellcheck = false;
+  name.placeholder = 'Username';
+  const pass = document.createElement('input');
+  pass.type = 'password';
+  pass.autocomplete = 'new-password';
+  pass.placeholder = 'Password';
+  const role = document.createElement('select');
+  for (const value of ['viewer', 'operator', 'admin']) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    role.append(option);
+  }
+  role.value = 'viewer';
+  const addButton = buttonWithIcon('Add user', 'key', 'primary');
+  addButton.addEventListener('click', () => addUser(name, pass, role, addButton));
+  const nameLabel = document.createElement('label');
+  nameLabel.textContent = 'Username';
+  const passLabel = document.createElement('label');
+  passLabel.textContent = 'Password';
+  const roleLabel = document.createElement('label');
+  roleLabel.textContent = 'Role';
+  add.body.append(nameLabel, name, passLabel, pass, roleLabel, role, addButton);
+  card.append(kicker('Accounts'), title, list, error, add.button, add.body);
+  return card;
+}
+
+function usersError(message) {
+  const error = document.querySelector('#users-error');
+  if (!error) return;
+  if (!message) {
+    error.hidden = true;
+    error.textContent = '';
+    return;
+  }
+  error.hidden = false;
+  error.textContent = message;
+}
+
+async function renderUsers() {
+  const list = document.querySelector('#user-list');
+  if (!list) return;
+  usersError('');
+  try {
+    const users = await api('/api/users');
+    list.replaceChildren();
+    if (!users.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No users';
+      list.append(empty);
+      return;
+    }
+    for (const user of users) list.append(userRow(user));
+  } catch (err) {
+    usersError(err.message);
+  }
+}
+
+function userRow(user) {
+  const row = document.createElement('div');
+  row.className = 'upatch';
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const label = document.createElement('strong');
+  label.textContent = user.username;
+  meta.append(label);
+  if (user.disabled) {
+    const note = document.createElement('p');
+    note.textContent = 'disabled';
+    meta.append(note);
+  }
+  const role = document.createElement('select');
+  role.className = 'role';
+  for (const value of ['viewer', 'operator', 'admin']) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    role.append(option);
+  }
+  role.value = user.role;
+  role.addEventListener('change', () => patchUser(user.username, { role: role.value }));
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.textContent = user.disabled ? 'Enable' : 'Disable';
+  toggle.addEventListener('click', () => patchUser(user.username, { disabled: !user.disabled }));
+  const remove = buttonWithIcon('Remove', 'unload', 'warn');
+  remove.addEventListener('click', () => removeUser(user.username));
+  row.append(meta, role, toggle, remove);
+  return row;
+}
+
+async function patchUser(username, body) {
+  usersError('');
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    await renderUsers();
+  } catch (err) {
+    usersError(err.message);
+    await renderUsers();
+  }
+}
+
+async function removeUser(username) {
+  usersError('');
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+    await renderUsers();
+  } catch (err) {
+    usersError(err.message);
+  }
+}
+
+async function addUser(name, pass, role, button) {
+  usersError('');
+  button.disabled = true;
+  try {
+    await api('/api/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: name.value.trim(),
+        password: pass.value,
+        role: role.value
+      })
+    });
+    name.value = '';
+    pass.value = '';
+    role.value = 'viewer';
+    await renderUsers();
+  } catch (err) {
+    usersError(err.message);
+  } finally {
+    button.disabled = false;
+  }
 }

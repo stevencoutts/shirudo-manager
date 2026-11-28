@@ -2,7 +2,7 @@
 
 A small Docker web app for the lab. It reads `shirudo status` and `upatch list` from each target, loads a signed `.upatch` you already have, and unloads by asking the operator to sign the directive. The signing keys stay on the operator. This app never stores them, and a host config that contains their directory is gitignored.
 
-This has been tested with a fake SSH client. It has not been pointed at kore.
+The board has been used to load block-8080 onto kore. Unload needs the real BPF key directory on the operator, the `keysDir` path. The example `keysDir` is still a placeholder.
 
 ## Run
 
@@ -13,10 +13,15 @@ mkdir -p secrets
 # A dedicated key that can SSH to the operator and, as root, to each target.
 ssh-keygen -t ed25519 -f secrets/id_ed25519 -N ''
 export MANAGER_TOKEN="$(openssl rand -hex 24)"
+# Compose bind-mounts this file, so it has to exist first.
+# The first start writes the admin user into it.
+touch config/users.json
 docker compose up --build
 ```
 
-Open http://127.0.0.1:8090 and paste the token.
+Open http://127.0.0.1:8090 and sign in as `admin`. The initial password is the `MANAGER_TOKEN` you set above. That value is only the first admin password; it is not a shared board token. Accounts are stored in `config/users.json`, which is gitignored.
+
+A viewer can read host status. An operator can also load and unload upatches. An admin can do that and manage users. The last enabled admin cannot be removed, disabled, or given another role. A new password has to be at least 12 characters.
 
 The operator account needs `memlock` unlimited, which the lab operator already has. Target commands use the runtime binary, `/run/shirudo/runtime/usr/bin/shirudo`.
 
@@ -25,6 +30,27 @@ On Docker Desktop for Mac the container may not reach `10.100.100.90`. Run it on
 ```bash
 export MANAGER_TOKEN="$(openssl rand -hex 24)"
 export HOSTS_FILE="$PWD/config/hosts.json"
+export USERS_FILE="$PWD/config/users.json"
 export SSH_IDENTITY="$PWD/secrets/id_ed25519"
 node server.js
 ```
+
+That process listens on port 8080.
+
+## Board
+
+Host cards open folded. A shield chip shows each loaded upatch. Opening the card marks that chip hidden, but the header keeps it on screen. Tamper this boot opens the nonzero counters. Conditions, upatches, and load fold, and those sections start open.
+
+## Screenshots
+
+Login. The username and password fields are empty.
+
+![Login](docs/screenshots/login.png)
+
+kore folded, with the shield chip for block-8080.
+
+![kore folded](docs/screenshots/kore-collapsed.png)
+
+kore open: the conditions, and block-8080 still loaded. Load is open too. Unload is on the row. It still needs the real `keysDir` on the operator.
+
+![kore open](docs/screenshots/kore-expanded.png)

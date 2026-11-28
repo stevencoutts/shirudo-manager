@@ -1,6 +1,7 @@
 .git
 secrets
 config/hosts.json
+config/users.json
 node_modules
 *.log
 README.md
