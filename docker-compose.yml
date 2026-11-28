@@ -9,6 +9,6 @@ services:
       USERS_FILE: /config/users.json
       SSH_IDENTITY: /run/secrets/id_ed25519
     volumes:
-      - ./config/hosts.json:/config/hosts.json:ro
+      - ./config/hosts.json:/config/hosts.json
       - ./config/users.json:/config/users.json
       - ./secrets/id_ed25519:/run/secrets/id_ed25519:ro

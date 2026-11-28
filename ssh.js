@@ -38,6 +38,10 @@ export function runRemote({
     };
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));
+    child.stdin.on('error', (error) => {
+      if (error.code === 'EPIPE') return;
+      finish(error);
+    });
     child.on('error', (error) => finish(error));
     child.on('close', (code) => {
       const stdout = Buffer.concat(out);

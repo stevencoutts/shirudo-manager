@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const SHA_RE = /^[0-9a-f]{64}$/;
 export const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$/;
@@ -47,6 +51,54 @@ export function loadHosts(raw) {
     names.add(target.name);
   }
   return { operator, targets };
+}
+
+const HOSTS_FIELDS = new Set(['operator', 'targets']);
+const OPERATOR_FIELDS = new Set(['host', 'user', 'shirudo', 'keysDir']);
+const TARGET_FIELDS = new Set(['name', 'host', 'user', 'shirudo']);
+
+function plainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function unknownField(value, allowed) {
+  return Object.keys(value).some((key) => !allowed.has(key));
+}
+
+export function parseHostsConfig(data) {
+  if (!plainObject(data) || unknownField(data, HOSTS_FIELDS)) throw bad('hosts body is invalid');
+  if (!plainObject(data.operator) || unknownField(data.operator, OPERATOR_FIELDS)) throw bad('operator is invalid');
+  if (!Array.isArray(data.targets)) throw bad('targets are invalid');
+  for (const target of data.targets) {
+    if (!plainObject(target) || unknownField(target, TARGET_FIELDS)) throw bad('target is invalid');
+  }
+  return loadHosts(data);
+}
+
+export function saveHosts(file, data) {
+  const clean = parseHostsConfig(data);
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const payload = `${JSON.stringify(clean, null, 2)}\n`;
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  fs.writeFileSync(tmp, payload, { mode: 0o600 });
+  try {
+    try {
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      // A bind-mounted file cannot be replaced with rename.
+      if (err.code !== 'EBUSY' && err.code !== 'EXDEV' && err.code !== 'EPERM') throw err;
+      fs.writeFileSync(file, payload, { mode: 0o600 });
+    }
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'EROFS' && err.code !== 'EBUSY') throw err;
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+  return clean;
 }
 
 export function targetByName(hosts, name) {

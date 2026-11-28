@@ -4,7 +4,7 @@ A small Docker web app for the lab. It reads `shirudo status` and `upatch list` 
 
 The board can submit a `.bpf.c`. The manager reads that target's kernel BTF, and the operator compiles and signs the upatch. The keys never leave the operator. A build does not load the result; an operator loads those bytes afterwards. `keysDir` is the key directory on the operator.
 
-The board has been used to load block-8080 onto kore. Unload needs the real BPF key directory on the operator, the `keysDir` path. The example `keysDir` is still a placeholder.
+kore has Block-9.9.9.9 and block-8080 loaded. Unload needs the real BPF key directory on the operator, the `keysDir` path. The example `keysDir` is still a placeholder.
 
 ## Run
 
@@ -41,18 +41,28 @@ That process listens on port 8080.
 
 ## Board
 
-Host cards open folded. A shield chip shows each loaded upatch. Opening the card marks that chip hidden, but the header keeps it on screen. Tamper this boot opens the nonzero counters. Conditions, upatches, build, and load fold, and those sections start open. Viewers do not see build or load.
+The header is a shield and Shirudo Manager. Signed in, it shows Hosts, and an admin also sees Users and Settings. The session and Sign out are on the right.
+
+Host cards start collapsed. A loaded upatch is a green shield chip, and the verdict is a green ok chip. Opening the card shows stats, conditions, upatches, Build, and Load, and the chips stay on the header. Build is one editor: a filename bar, the source, a name field, and a green Build button. A build does not load the result. Refresh, Choose file, and Unload stay outlined. Build, Load upatch, Login, and Save are green `#9dface` with dark text.
+
+Settings, for an admin, edits the operator and the host list. Viewers do not see build or load.
+
+The footer is the couttsnet logo, [Steven Coutts](https://stevec.couttsnet.com), GitHub, and MIT.
 
 ## Screenshots
 
-Login. The username and password fields are empty.
+Login. Username and password are empty, and the Login button is green.
 
 ![Login](docs/screenshots/login.png)
 
-kore folded, with the shield chip for block-8080.
+kore collapsed, with green shield chips for Block-9.9.9.9 and block-8080, and an ok verdict.
 
-![kore folded](docs/screenshots/kore-collapsed.png)
+![kore collapsed](docs/screenshots/kore-collapsed.png)
 
-kore open: the conditions, and block-8080 still loaded. Load is open too. Unload is on the row. It still needs the real `keysDir` on the operator.
+kore open: stats, conditions, the loaded upatches, the build editor, and load.
 
 ![kore open](docs/screenshots/kore-expanded.png)
+
+Settings. The keys directory field is empty in this shot.
+
+![Settings](docs/screenshots/settings.png)

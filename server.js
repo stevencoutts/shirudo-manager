@@ -30,7 +30,8 @@ import {
   sourceBuildScript,
   resolveBuildName,
   loadedUpatches,
-  redact
+  redact,
+  saveHosts
 } from './lib.js';
 import { runRemote } from './ssh.js';
 
@@ -41,10 +42,12 @@ const MAX_SOURCE = 256 * 1024;
 const MAX_BTF = 16 * 1024 * 1024;
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export function createApp({ hosts, token, identity, sshBin, run = runRemote, usersFile } = {}) {
+export function createApp({ hosts: initialHosts, token, identity, sshBin, run = runRemote, usersFile, hostsFile } = {}) {
   if (!token || token.length < 16) throw new Error('MANAGER_TOKEN must be at least 16 characters');
   const usersPath = usersFile || process.env.USERS_FILE || path.join(root, 'config', 'users.json');
+  const hostsPath = hostsFile || process.env.HOSTS_FILE || path.join(root, 'config', 'hosts.json');
   let users = loadOrBootstrap(usersPath, token);
+  let hosts = initialHosts;
   const sessions = [];
   const secrets = [hosts.operator.keysDir];
 
@@ -326,6 +329,28 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote, use
         json(res, 200, { targets: hosts.targets.map((target) => ({ name: target.name, host: target.host })) });
         return;
       }
+      if (url.pathname === '/api/settings' && (req.method === 'GET' || req.method === 'PUT' || req.method === 'PATCH')) {
+        if (!allowed(actor, ['admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
+        if (req.method === 'GET') {
+          json(res, 200, { operator: hosts.operator, targets: hosts.targets });
+          return;
+        }
+        let body;
+        try {
+          body = await readJson(req);
+        } catch (err) {
+          if (err.status) throw err;
+          throw bad('json body is invalid');
+        }
+        const saved = saveHosts(hostsPath, body);
+        hosts = saved;
+        secrets[0] = saved.operator.keysDir;
+        json(res, 200, { operator: hosts.operator, targets: hosts.targets });
+        return;
+      }
       const stateMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/state$/);
       if (req.method === 'GET' && stateMatch) {
         json(res, 200, await stateOf(targetByName(hosts, stateMatch[1])));
@@ -440,11 +465,13 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote, use
 
 export function start(options = {}) {
   const token = options.token ?? process.env.MANAGER_TOKEN;
-  const hosts = options.hosts ?? loadHosts(fs.readFileSync(process.env.HOSTS_FILE || path.join(root, 'config', 'hosts.json'), 'utf8'));
+  const hostsPath = options.hostsFile ?? (process.env.HOSTS_FILE || path.join(root, 'config', 'hosts.json'));
+  const hosts = options.hosts ?? loadHosts(fs.readFileSync(hostsPath, 'utf8'));
   const identity = options.identity ?? process.env.SSH_IDENTITY;
   if (!identity) throw new Error('SSH_IDENTITY is required');
   const handle = createApp({
     hosts,
+    hostsFile: hostsPath,
     token,
     identity,
     sshBin: options.sshBin ?? process.env.SSH_BIN ?? 'ssh',

@@ -43,6 +43,7 @@ function clearHeader() {
   document.body.classList.remove('signed-in');
   viewMenu.hidden = true;
   viewMenu.querySelector('[data-view="users"]').hidden = true;
+  viewMenu.querySelector('[data-view="settings"]').hidden = true;
   for (const button of viewMenu.querySelectorAll('[data-view]')) button.removeAttribute('aria-current');
   sessionSlot.hidden = true;
   sessionSlot.replaceChildren();
@@ -50,11 +51,15 @@ function clearHeader() {
 
 function showView(name) {
   const usersItem = viewMenu.querySelector('[data-view="users"]');
+  const settingsItem = viewMenu.querySelector('[data-view="settings"]');
   if (name === 'users' && usersItem.hidden) name = 'hosts';
+  if (name === 'settings' && settingsItem.hidden) name = 'hosts';
   const hosts = document.querySelector('#hosts-view');
   const users = document.querySelector('#users-view');
+  const settings = document.querySelector('#settings-view');
   if (hosts) hosts.hidden = name !== 'hosts';
   if (users) users.hidden = name !== 'users';
+  if (settings) settings.hidden = name !== 'settings';
   for (const button of viewMenu.querySelectorAll('[data-view]')) {
     if (button.hidden) continue;
     if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
@@ -66,6 +71,7 @@ function mountSession(me) {
   document.body.classList.add('signed-in');
   viewMenu.hidden = false;
   viewMenu.querySelector('[data-view="users"]').hidden = me.role !== 'admin';
+  viewMenu.querySelector('[data-view="settings"]').hidden = me.role !== 'admin';
   sessionSlot.hidden = false;
   sessionSlot.replaceChildren();
   const who = document.createElement('p');
@@ -261,7 +267,6 @@ async function openBoard() {
     const me = await api('/api/me');
     quietUnauthorized = false;
     sessionRole = me.role;
-    const data = await api('/api/hosts');
     login.hidden = true;
     board.hidden = false;
     const hostsView = document.createElement('div');
@@ -273,16 +278,18 @@ async function openBoard() {
       usersView.hidden = true;
       usersView.append(usersCard());
       board.append(usersView);
+      const settingsView = document.createElement('div');
+      settingsView.id = 'settings-view';
+      settingsView.hidden = true;
+      settingsView.append(settingsCard());
+      board.append(settingsView);
     }
     mountSession(me);
-    if (me.role === 'admin') await renderUsers();
-    for (const target of data.targets) {
-      const card = document.createElement('article');
-      card.className = 'card';
-      card.dataset.host = target.name;
-      hostsView.append(card);
-      await renderHost(card, target.name);
+    if (me.role === 'admin') {
+      await renderUsers();
+      await renderSettings();
     }
+    await renderHostList();
   } catch (err) {
     if (!sessionStorage.getItem('shirudoManagerToken')) return;
     clearHeader();
@@ -290,6 +297,25 @@ async function openBoard() {
     board.hidden = true;
     loginError.hidden = false;
     loginError.textContent = err.message;
+  }
+}
+
+let hostsRenderToken = 0;
+
+async function renderHostList() {
+  const token = ++hostsRenderToken;
+  const hostsView = document.querySelector('#hosts-view');
+  if (!hostsView) return;
+  const data = await api('/api/hosts');
+  if (token !== hostsRenderToken) return;
+  hostsView.replaceChildren();
+  for (const target of data.targets) {
+    if (token !== hostsRenderToken) return;
+    const card = document.createElement('article');
+    card.className = 'card';
+    card.dataset.host = target.name;
+    hostsView.append(card);
+    await renderHost(card, target.name);
   }
 }
 
@@ -457,6 +483,9 @@ async function renderHost(card, name) {
   if (canOperate()) {
     appendBuild(card, name, body);
     const loadFold = fold('Load');
+    loadFold.body.hidden = true;
+    loadFold.button.setAttribute('aria-expanded', 'false');
+    loadFold.button.querySelector('.chev').textContent = '▸';
     const actions = document.createElement('div');
     actions.className = 'actions row';
     const file = document.createElement('input');
@@ -478,9 +507,21 @@ async function renderHost(card, name) {
     body.append(actions);
   }
 
+  const report = fold('Report');
+  report.body.hidden = true;
+  report.button.setAttribute('aria-expanded', 'false');
+  report.button.querySelector('.chev').textContent = '▸';
   const output = document.createElement('pre');
-  output.hidden = true;
-  body.append(output);
+  output.className = 'host-output';
+  report.body.append(output);
+  const reportWrap = document.createElement('div');
+  reportWrap.className = 'report-fold';
+  reportWrap.hidden = true;
+  reportWrap.append(report.button, report.body);
+  const error = document.createElement('pre');
+  error.className = 'host-error';
+  error.hidden = true;
+  body.append(error, reportWrap);
 }
 
 function safeStem(filename) {
@@ -497,19 +538,48 @@ function bytesFromBase64(value) {
   return bytes;
 }
 
+function setButtonText(button, label) {
+  const text = [...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+  if (text) text.textContent = label;
+}
+
+function showBuildError(error, message) {
+  error.hidden = false;
+  error.textContent = message;
+}
+
+function clearBuildError(error) {
+  error.hidden = true;
+  error.textContent = '';
+}
+
 function appendBuild(card, hostName, parent) {
   const buildFold = fold('Build');
-  const sourceLabel = document.createElement('label');
-  sourceLabel.textContent = 'Source';
-  sourceLabel.htmlFor = `build-source-${hostName}`;
-  const source = document.createElement('textarea');
-  source.id = `build-source-${hostName}`;
-  source.rows = 10;
-  source.spellcheck = false;
-  source.placeholder = '.bpf.c';
+  buildFold.body.hidden = true;
+  buildFold.button.setAttribute('aria-expanded', 'false');
+  buildFold.button.querySelector('.chev').textContent = '▸';
+  const shell = document.createElement('div');
+  shell.className = 'build';
+  const bar = document.createElement('div');
+  bar.className = 'build-bar';
+  const fileName = document.createElement('span');
+  fileName.className = 'build-file';
+  fileName.textContent = 'untitled.bpf.c';
+  const choose = buttonWithIcon('Choose file', 'file');
+  choose.classList.add('quiet');
   const file = document.createElement('input');
   file.type = 'file';
   file.accept = '.c,text/plain';
+  file.hidden = true;
+  choose.addEventListener('click', () => file.click());
+  const source = document.createElement('textarea');
+  source.id = `build-source-${hostName}`;
+  source.rows = 12;
+  source.spellcheck = false;
+  source.placeholder = 'Paste a .bpf.c';
+  source.setAttribute('aria-label', 'Upatch source');
+  const foot = document.createElement('div');
+  foot.className = 'build-foot';
   const nameLabel = document.createElement('label');
   nameLabel.textContent = 'Name';
   nameLabel.htmlFor = `build-name-${hostName}`;
@@ -520,46 +590,66 @@ function appendBuild(card, hostName, parent) {
   nameInput.spellcheck = false;
   nameInput.placeholder = 'upatch name';
   const build = buttonWithIcon('Build', 'code', 'primary');
+  const status = document.createElement('p');
+  status.className = 'build-status';
+  status.hidden = true;
+  const error = document.createElement('pre');
+  error.className = 'build-error';
+  error.hidden = true;
   const result = document.createElement('div');
-  result.className = 'build-result';
+  result.className = 'build-result upatch';
   result.hidden = true;
+  let chosenName = '';
+  const paintFile = () => {
+    const stem = nameInput.value.trim();
+    fileName.textContent = chosenName || (stem ? `${stem}.bpf.c` : 'untitled.bpf.c');
+  };
+  nameInput.addEventListener('input', paintFile);
   file.addEventListener('change', async () => {
     const chosen = file.files && file.files[0];
     if (!chosen) return;
     if (chosen.size > 256 * 1024) {
-      showOutput(card, 'Source is too large.');
+      showBuildError(error, 'Source is too large.');
       file.value = '';
       return;
     }
     source.value = await chosen.text();
+    chosenName = chosen.name;
     if (!nameInput.value.trim()) {
       const stem = safeStem(chosen.name);
       if (stem) nameInput.value = stem;
     }
+    paintFile();
+    clearBuildError(error);
   });
-  build.addEventListener('click', () => buildUpatch(card, hostName, source, nameInput, build, result));
-  const row = document.createElement('div');
-  row.className = 'actions row';
-  row.append(build);
-  buildFold.body.append(sourceLabel, source, file, nameLabel, nameInput, row, result);
+  build.addEventListener('click', () => buildUpatch(card, hostName, shell, source, nameInput, build, status, error, result));
+  bar.append(fileName, choose, file);
+  foot.append(nameLabel, nameInput, build);
+  shell.append(bar, source, foot, status, error);
+  const wrap = document.createElement('div');
+  wrap.className = 'build-wrap';
+  wrap.append(shell, result);
+  buildFold.body.append(wrap);
   parent.append(buildFold.button, buildFold.body);
 }
 
-async function buildUpatch(card, hostName, source, nameInput, button, resultBox) {
+async function buildUpatch(card, hostName, shell, source, nameInput, button, status, error, resultBox) {
   const text = source.value;
-  const output = card.querySelector('pre');
-  if (!text) {
-    output.hidden = false;
-    output.textContent = 'Paste or choose a .bpf.c first.';
+  clearBuildError(error);
+  if (!text.trim()) {
+    showBuildError(error, 'Paste or choose a .bpf.c first.');
     return;
   }
   const upatchName = nameInput.value.trim();
   if (!upatchName) {
-    output.hidden = false;
-    output.textContent = 'Enter an upatch name.';
+    showBuildError(error, 'Enter an upatch name.');
     return;
   }
   button.disabled = true;
+  setButtonText(button, 'Building');
+  shell.classList.add('is-building');
+  status.hidden = false;
+  status.textContent = 'Reading the kernel on this host, then signing on the operator.';
   resultBox.hidden = true;
   resultBox.replaceChildren();
   try {
@@ -568,37 +658,44 @@ async function buildUpatch(card, hostName, source, nameInput, button, resultBox)
       headers: { 'content-type': 'text/plain; charset=utf-8' },
       body: text
     });
-    output.hidden = true;
-    output.textContent = '';
-    showBuilt(card, hostName, resultBox, payload);
+    showBuilt(card, hostName, resultBox, error, payload);
   } catch (err) {
-    output.hidden = false;
-    output.textContent = err.message;
+    showBuildError(error, err.message);
   } finally {
     button.disabled = false;
+    setButtonText(button, 'Build');
+    shell.classList.remove('is-building');
+    status.hidden = true;
+    status.textContent = '';
   }
 }
 
-function showBuilt(card, hostName, resultBox, payload) {
+function showBuilt(card, hostName, resultBox, error, payload) {
   const info = payload.info || {};
   resultBox.hidden = false;
   resultBox.replaceChildren();
+  const meta = document.createElement('div');
+  meta.className = 'meta';
   const name = document.createElement('strong');
-  name.textContent = info.name || '';
-  const sha = document.createElement('p');
+  name.textContent = info.name || 'Signed';
+  const detail = document.createElement('p');
   const digest = document.createElement('span');
   digest.className = 'sha';
-  digest.textContent = info.payload_sha256 || '';
-  sha.append(digest);
+  const full = info.payload_sha256 || '';
+  digest.textContent = full.slice(0, 16) || 'signed';
+  if (full) digest.title = full;
+  detail.append(document.createTextNode('signed · '), digest);
+  meta.append(name, detail);
   const bytes = bytesFromBase64(payload.upatchBase64);
-  const load = buttonWithIcon('Load this upatch', 'upload', 'primary');
-  load.addEventListener('click', () => loadBuilt(card, hostName, bytes, load));
-  resultBox.append(name, sha, load);
+  const load = buttonWithIcon('Load', 'upload', 'primary');
+  load.addEventListener('click', () => loadBuilt(card, hostName, bytes, load, error));
+  resultBox.append(glyph('shield'), meta, load);
 }
 
-async function loadBuilt(card, hostName, bytes, button) {
-  const output = card.querySelector('pre');
+async function loadBuilt(card, hostName, bytes, button, error) {
   button.disabled = true;
+  setButtonText(button, 'Loading');
+  clearBuildError(error);
   try {
     const result = await api(`/api/hosts/${encodeURIComponent(hostName)}/load`, {
       method: 'POST',
@@ -608,21 +705,20 @@ async function loadBuilt(card, hostName, bytes, button) {
     await renderHost(card, hostName);
     showOutput(card, [result.report, result.stderr].filter(Boolean).join('\n'));
   } catch (err) {
-    output.hidden = false;
-    output.textContent = err.message;
+    showBuildError(error, err.message);
     button.disabled = false;
+    setButtonText(button, 'Load');
   }
 }
 
 async function loadUpatch(card, name, fileInput, button) {
   const file = fileInput.files && fileInput.files[0];
-  const output = card.querySelector('pre');
   if (!file) {
-    output.hidden = false;
-    output.textContent = 'Choose a signed .upatch first.';
+    showHostError(card, 'Choose a signed .upatch first.');
     return;
   }
   button.disabled = true;
+  clearHostError(card);
   try {
     const result = await api(`/api/hosts/${encodeURIComponent(name)}/load`, {
       method: 'POST',
@@ -632,15 +728,14 @@ async function loadUpatch(card, name, fileInput, button) {
     await renderHost(card, name);
     showOutput(card, [result.report, result.stderr].filter(Boolean).join('\n'));
   } catch (err) {
-    output.hidden = false;
-    output.textContent = err.message;
+    showHostError(card, err.message);
     button.disabled = false;
   }
 }
 
 async function unload(card, name, upatch, button) {
-  const output = card.querySelector('pre');
   button.disabled = true;
+  clearHostError(card);
   try {
     const result = await api(`/api/hosts/${encodeURIComponent(name)}/unload`, {
       method: 'POST',
@@ -650,8 +745,7 @@ async function unload(card, name, upatch, button) {
     await renderHost(card, name);
     showOutput(card, [result.report, result.stderr].filter(Boolean).join('\n'));
   } catch (err) {
-    output.hidden = false;
-    output.textContent = err.message;
+    showHostError(card, err.message);
     button.disabled = false;
   }
 }
@@ -678,10 +772,34 @@ function fillTamperDetail(box, counters) {
   box.append(list);
 }
 
+function closeFold(button, body) {
+  body.hidden = true;
+  button.setAttribute('aria-expanded', 'false');
+  button.querySelector('.chev').textContent = '▸';
+}
+
+function showHostError(card, message) {
+  const error = card.querySelector('.host-error');
+  if (!error) return;
+  error.hidden = false;
+  error.textContent = message;
+}
+
+function clearHostError(card) {
+  const error = card.querySelector('.host-error');
+  if (!error) return;
+  error.hidden = true;
+  error.textContent = '';
+}
+
 function showOutput(card, text) {
-  const output = card.querySelector('pre');
-  output.hidden = false;
-  output.textContent = text;
+  const report = card.querySelector('.report-fold');
+  const output = card.querySelector('.host-output');
+  if (!report || !output) return;
+  clearHostError(card);
+  output.textContent = text || '';
+  closeFold(report.querySelector('.fold-toggle'), report.querySelector('.fold'));
+  report.hidden = !text;
 }
 
 function usersCard() {
@@ -837,6 +955,154 @@ async function addUser(name, pass, role, button) {
     await renderUsers();
   } catch (err) {
     usersError(err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function textField(labelText, value, field) {
+  const wrap = document.createElement('div');
+  const label = document.createElement('label');
+  label.textContent = labelText;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.dataset.field = field;
+  input.value = value ?? '';
+  wrap.append(label, input);
+  return wrap;
+}
+
+function settingsHostRow(target = {}) {
+  const row = document.createElement('div');
+  row.className = 'settings-host';
+  row.append(
+    textField('Name', target.name, 'name'),
+    textField('Host', target.host, 'host'),
+    textField('User', target.user, 'user'),
+    textField('Shirudo', target.shirudo, 'shirudo')
+  );
+  const remove = buttonWithIcon('Remove', 'unload', 'warn settings-remove');
+  remove.addEventListener('click', () => row.remove());
+  row.append(remove);
+  return row;
+}
+
+function settingsCard() {
+  const card = document.createElement('article');
+  card.className = 'card panel';
+  card.id = 'settings';
+  const title = document.createElement('h2');
+  title.textContent = 'Settings';
+  const operator = document.createElement('div');
+  operator.id = 'settings-operator';
+  operator.className = 'settings-fields';
+  const list = document.createElement('div');
+  list.id = 'settings-hosts';
+  const error = document.createElement('p');
+  error.className = 'error';
+  error.id = 'settings-error';
+  error.hidden = true;
+  const note = document.createElement('p');
+  note.id = 'settings-note';
+  note.hidden = true;
+  const actions = document.createElement('div');
+  actions.className = 'row settings-actions';
+  const add = buttonWithIcon('Add host', 'server');
+  add.addEventListener('click', () => {
+    settingsNote('');
+    list.append(settingsHostRow());
+  });
+  const save = buttonWithIcon('Save', 'check', 'primary');
+  save.addEventListener('click', () => saveSettings(save));
+  actions.append(add, save);
+  card.append(kicker('Lab'), title, kicker('Operator'), operator, kicker('Hosts'), list, actions, error, note);
+  return card;
+}
+
+function settingsError(message) {
+  const error = document.querySelector('#settings-error');
+  if (!error) return;
+  if (!message) {
+    error.hidden = true;
+    error.textContent = '';
+    return;
+  }
+  error.hidden = false;
+  error.textContent = message;
+}
+
+function settingsNote(message) {
+  const note = document.querySelector('#settings-note');
+  if (!note) return;
+  if (!message) {
+    note.hidden = true;
+    note.textContent = '';
+    return;
+  }
+  note.hidden = false;
+  note.textContent = message;
+}
+
+function fieldValue(scope, field) {
+  return scope.querySelector(`[data-field="${field}"]`).value.trim();
+}
+
+function collectSettings() {
+  const operator = document.querySelector('#settings-operator');
+  const list = document.querySelector('#settings-hosts');
+  return {
+    operator: {
+      host: fieldValue(operator, 'host'),
+      user: fieldValue(operator, 'user'),
+      shirudo: fieldValue(operator, 'shirudo'),
+      keysDir: fieldValue(operator, 'keysDir')
+    },
+    targets: [...list.querySelectorAll(':scope > .settings-host')].map((row) => ({
+      name: fieldValue(row, 'name'),
+      host: fieldValue(row, 'host'),
+      user: fieldValue(row, 'user'),
+      shirudo: fieldValue(row, 'shirudo')
+    }))
+  };
+}
+
+async function renderSettings() {
+  const operator = document.querySelector('#settings-operator');
+  const list = document.querySelector('#settings-hosts');
+  if (!operator || !list) return;
+  settingsError('');
+  settingsNote('');
+  try {
+    const data = await api('/api/settings');
+    operator.replaceChildren(
+      textField('Host', data.operator.host, 'host'),
+      textField('User', data.operator.user, 'user'),
+      textField('Shirudo', data.operator.shirudo, 'shirudo'),
+      textField('Keys directory', data.operator.keysDir, 'keysDir')
+    );
+    list.replaceChildren(...data.targets.map((target) => settingsHostRow(target)));
+  } catch (err) {
+    settingsError(err.message);
+  }
+}
+
+async function saveSettings(button) {
+  settingsError('');
+  settingsNote('');
+  button.disabled = true;
+  try {
+    await api('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(collectSettings())
+    });
+    await renderSettings();
+    settingsNote('Saved');
+    await renderHostList();
+  } catch (err) {
+    settingsError(err.message);
   } finally {
     button.disabled = false;
   }

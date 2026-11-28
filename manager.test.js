@@ -51,6 +51,23 @@ test('unload script carries the payload hash and not the keys directory', () => 
   assert.equal(command.includes(keysDir), false);
 });
 
+test('a remote exit before stdin is read does not crash the process', async () => {
+  const bin = path.join(os.tmpdir(), `shirudo-exit1-${process.pid}.sh`);
+  fs.writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(
+    runRemote({
+      sshBin: bin,
+      identity: 'unused',
+      user: 'u',
+      host: 'h',
+      script: 'true',
+      input: Buffer.alloc(256 * 1024),
+      timeoutMs: 5000
+    }),
+    /exited 1/
+  );
+});
+
 test('build name defaults from a .bpf.c stem and the script hides the keys directory', () => {
   assert.equal(resolveBuildName('block-8080'), 'block-8080');
   assert.equal(resolveBuildName('block-8080.bpf.c'), 'block-8080');
@@ -505,5 +522,250 @@ test('restart does not rewrite an existing admin password', async () => {
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('admin can read and replace hosts; other roles cannot see keysDir', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shirudo-hosts-'));
+  const hostsFile = path.join(dir, 'hosts.json');
+  const usersFile = path.join(dir, 'users.json');
+  const liveHosts = path.join(here, 'config', 'hosts.json');
+  const liveBefore = fs.existsSync(liveHosts) ? fs.statSync(liveHosts).mtimeMs : null;
+  assert.equal(path.resolve(hostsFile) === path.resolve(liveHosts), false);
+  const nextKeys = '/srv/operator/new-keys';
+  const calls = [];
+  let explode = '';
+  const server = await listen(createApp({
+    hosts: hosts(),
+    hostsFile,
+    token: 'test-token-value-1',
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile,
+    run: async (options) => {
+      calls.push({ host: options.host, user: options.user, script: options.script });
+      if (explode) {
+        const error = new Error(explode);
+        error.status = 502;
+        throw error;
+      }
+      if (options.script.includes('/sys/kernel/btf/vmlinux')) {
+        return { stdout: Buffer.from('btf-bytes'), stderr: '' };
+      }
+      if (options.script.includes('gen-vmlinux-h')) {
+        const info = JSON.stringify({ name: 'demo', payload_sha256: 'ab'.repeat(32) });
+        return {
+          stdout: Buffer.concat([
+            Buffer.from(`${Buffer.byteLength(info)}\n`),
+            Buffer.from(info),
+            Buffer.from('signed-build-bytes')
+          ]),
+          stderr: ''
+        };
+      }
+      if (options.script.includes('upatch load')) {
+        return { stdout: Buffer.from('loaded\n'), stderr: '' };
+      }
+      return {
+        stdout: Buffer.from('{"status":"ok","conditions":[],"tamper_attempts":{"total":0},"upatches":[]}'),
+        stderr: ''
+      };
+    }
+  }));
+  const operatorBody = {
+    host: '10.2.2.2',
+    user: 'builder',
+    shirudo: '/usr/local/bin/shirudo',
+    keysDir: nextKeys
+  };
+  const targets = [
+    {
+      name: 'kore',
+      host: '10.100.100.90',
+      user: 'root',
+      shirudo: '/run/shirudo/runtime/usr/bin/shirudo'
+    },
+    {
+      name: 'spare',
+      host: '10.9.9.9',
+      user: 'root',
+      shirudo: '/usr/bin/shirudo'
+    }
+  ];
+  try {
+    const page = await fetch(`http://127.0.0.1:${server.address().port}/`);
+    const html = await page.text();
+    assert.match(html, /data-view="settings" hidden/);
+
+    const anon = await call(server, 'GET', '/api/settings', { token: 'nope-nope-nope-no' });
+    assert.equal(anon.status, 401);
+    assert.equal(JSON.stringify(anon.body).includes(keysDir), false);
+
+    const session = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    assert.equal(session.status, 200);
+    const token = session.body.token;
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1', role: 'operator' })
+    });
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    const operatorLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1' })
+    });
+    const viewerToken = viewerLogin.body.token;
+    const operatorToken = operatorLogin.body.token;
+
+    const denied = await Promise.all([
+      call(server, 'GET', '/api/settings', { token: viewerToken }),
+      call(server, 'GET', '/api/settings', { token: operatorToken }),
+      call(server, 'PUT', '/api/settings', {
+        token: viewerToken,
+        contentType: 'application/json',
+        body: JSON.stringify({ operator: operatorBody, targets })
+      }),
+      call(server, 'PATCH', '/api/settings', {
+        token: operatorToken,
+        contentType: 'application/json',
+        body: JSON.stringify({ operator: operatorBody, targets })
+      })
+    ]);
+    for (const response of denied) {
+      assert.equal(response.status, 403);
+      assert.deepEqual(response.body, { error: 'forbidden' });
+      assert.equal(JSON.stringify(response.body).includes(keysDir), false);
+      assert.equal(JSON.stringify(response.body).includes(nextKeys), false);
+    }
+
+    const viewerHosts = await call(server, 'GET', '/api/hosts', { token: viewerToken });
+    const operatorHosts = await call(server, 'GET', '/api/hosts', { token: operatorToken });
+    assert.equal(JSON.stringify(viewerHosts.body).includes(keysDir), false);
+    assert.equal(JSON.stringify(operatorHosts.body).includes(keysDir), false);
+    assert.deepEqual(viewerHosts.body.targets, [{ name: 'kore', host: '10.100.100.90' }]);
+
+    const current = await call(server, 'GET', '/api/settings', { token });
+    assert.equal(current.status, 200);
+    assert.equal(current.body.operator.keysDir, keysDir);
+    assert.deepEqual(Object.keys(current.body.operator).sort(), ['host', 'keysDir', 'shirudo', 'user']);
+    assert.equal(JSON.stringify(await call(server, 'GET', '/api/hosts', { token })).includes(keysDir), false);
+
+    const invalid = [
+      [{ operator: { ...operatorBody, keysDir: 'keys' }, targets }, 'operator keysDir must be an absolute path'],
+      [{ operator: { ...operatorBody, keysDir: '/tmp/../secret-keys' }, targets }, 'operator keysDir must be an absolute path'],
+      [{ operator: { ...operatorBody, host: '' }, targets }, 'operator host is invalid'],
+      [{ operator: operatorBody, targets: [] }, 'hosts file has no targets'],
+      [{ operator: operatorBody, targets: [{ ...targets[0], name: 'bad name' }] }, 'target name is invalid'],
+      [{ operator: operatorBody, targets: [{ ...targets[0], name: 'kore/../x' }] }, 'target name is invalid'],
+      [{ operator: operatorBody, targets: [targets[0], { ...targets[1], name: 'kore' }] }, 'duplicate target kore'],
+      [{ operator: { ...operatorBody, port: 22 }, targets }, 'operator is invalid'],
+      [{ operator: operatorBody, targets: [{ ...targets[0], identity: '/tmp/id' }] }, 'target is invalid'],
+      [{ operator: operatorBody, targets, ProxyCommand: 'evil' }, 'hosts body is invalid']
+    ];
+    for (const [body, message] of invalid) {
+      const response = await call(server, 'PUT', '/api/settings', {
+        token,
+        contentType: 'application/json',
+        body: JSON.stringify(body)
+      });
+      assert.equal(response.status, 400, JSON.stringify(response.body));
+      assert.equal(response.body.error, message);
+      assert.equal(JSON.stringify(response.body).includes(keysDir), false);
+      assert.equal(JSON.stringify(response.body).includes(nextKeys), false);
+      assert.equal(JSON.stringify(response.body).includes('secret-keys'), false);
+    }
+    const junk = await call(server, 'PATCH', '/api/settings', {
+      token,
+      contentType: 'application/json',
+      body: `{"keysDir":"${keysDir}"`
+    });
+    assert.equal(junk.status, 400);
+    assert.equal(junk.body.error, 'json body is invalid');
+    assert.equal(JSON.stringify(junk.body).includes(keysDir), false);
+    assert.equal(fs.existsSync(hostsFile), false);
+
+    const saved = await call(server, 'PUT', '/api/settings', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ operator: operatorBody, targets })
+    });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body, { operator: operatorBody, targets });
+    assert.deepEqual(loadHosts(fs.readFileSync(hostsFile, 'utf8')), { operator: operatorBody, targets });
+    assert.equal(fs.statSync(hostsFile).mode & 0o777, 0o600);
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.includes('.tmp')), []);
+
+    const listed = await call(server, 'GET', '/api/hosts', { token: viewerToken });
+    assert.deepEqual(listed.body.targets.map((item) => item.name), ['kore', 'spare']);
+    assert.equal(JSON.stringify(listed.body).includes(nextKeys), false);
+
+    const patchedOperator = { ...operatorBody, host: '10.3.3.3' };
+    const patched = await call(server, 'PATCH', '/api/settings', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ operator: patchedOperator, targets })
+    });
+    assert.equal(patched.status, 200);
+    assert.deepEqual(patched.body.targets.map((item) => item.name), ['kore', 'spare']);
+    assert.equal(patched.body.operator.host, '10.3.3.3');
+    assert.deepEqual(loadHosts(fs.readFileSync(hostsFile, 'utf8')).targets, targets);
+
+    calls.length = 0;
+    const state = await call(server, 'GET', '/api/hosts/spare/state', { token });
+    assert.equal(state.status, 200, JSON.stringify(state.body));
+    assert.equal(state.body.host, '10.9.9.9');
+    assert.equal(JSON.stringify(state.body).includes(nextKeys), false);
+    assert.equal(calls.some((item) => item.host === '10.9.9.9' && item.user === 'root'), true);
+
+    calls.length = 0;
+    const built = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+      token,
+      contentType: 'text/plain',
+      body: 'int x;\n'
+    });
+    assert.equal(built.status, 200, JSON.stringify(built.body));
+    assert.equal(JSON.stringify(built.body).includes(nextKeys), false);
+    assert.equal(calls.some((item) => item.host === '10.3.3.3' && item.user === 'builder' && item.script.includes('gen-vmlinux-h')), true);
+    assert.equal(calls.every((item) => item.script.includes(nextKeys) === false), true);
+
+    calls.length = 0;
+    const loaded = await call(server, 'POST', '/api/hosts/spare/load', {
+      token,
+      contentType: 'application/octet-stream',
+      body: Buffer.from('signed-load')
+    });
+    assert.equal(loaded.status, 200, JSON.stringify(loaded.body));
+    assert.equal(calls.some((item) => item.host === '10.9.9.9' && item.script.includes('upatch load')), true);
+
+    const snapshot = fs.readFileSync(hostsFile);
+    const partial = await call(server, 'PATCH', '/api/settings', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ operator: patchedOperator })
+    });
+    assert.equal(partial.status, 400);
+    assert.equal(fs.readFileSync(hostsFile).equals(snapshot), true);
+
+    explode = `cannot read ${nextKeys}/key.pem`;
+    const blown = await call(server, 'GET', '/api/hosts/kore/state', { token: viewerToken });
+    assert.equal(blown.status, 502);
+    assert.equal(JSON.stringify(blown.body).includes(nextKeys), false);
+    assert.equal(JSON.stringify(blown.body).includes(keysDir), false);
+    assert.match(blown.body.error, /\[redacted\]/);
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (liveBefore != null) assert.equal(fs.statSync(liveHosts).mtimeMs, liveBefore);
   }
 });
