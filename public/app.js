@@ -306,16 +306,223 @@ async function renderHostList() {
   const token = ++hostsRenderToken;
   const hostsView = document.querySelector('#hosts-view');
   if (!hostsView) return;
+  let list = hostsView.querySelector('#host-list');
+  if (!list) {
+    hostsView.replaceChildren(cvePanel());
+    list = document.createElement('div');
+    list.id = 'host-list';
+    hostsView.append(list);
+    renderCves(false);
+  }
   const data = await api('/api/hosts');
   if (token !== hostsRenderToken) return;
-  hostsView.replaceChildren();
+  list.replaceChildren();
   for (const target of data.targets) {
     if (token !== hostsRenderToken) return;
     const card = document.createElement('article');
     card.className = 'card';
     card.dataset.host = target.name;
-    hostsView.append(card);
+    list.append(card);
     await renderHost(card, target.name);
+  }
+}
+
+let cveBusy = false;
+
+function cvePanel() {
+  const panel = document.createElement('section');
+  panel.className = 'panel cve-panel';
+  panel.id = 'cve-panel';
+  const cveFold = fold('CVEs');
+  closeFold(cveFold.button, cveFold.body);
+  const label = cveFold.button.querySelector('span:not(.chev)');
+  label.className = 'cve-titles';
+  label.replaceChildren();
+  const heading = document.createElement('span');
+  heading.className = 'cve-title';
+  heading.textContent = 'CVEs';
+  label.append(kicker('Upatch'), heading);
+  const toolbar = document.createElement('div');
+  toolbar.className = 'cve-toolbar';
+  const refresh = buttonWithIcon('Refresh', 'refresh');
+  refresh.classList.add('cve-refresh');
+  refresh.addEventListener('click', () => renderCves(true));
+  toolbar.append(refresh);
+  const list = document.createElement('div');
+  list.className = 'cve-list';
+  const status = document.createElement('p');
+  status.className = 'cve-status';
+  status.hidden = true;
+  const error = document.createElement('p');
+  error.className = 'error cve-error';
+  error.hidden = true;
+  cveFold.body.append(toolbar, list);
+  if (canOperate()) cveFold.body.append(cveAction());
+  cveFold.body.append(status, error);
+  panel.append(cveFold.button, cveFold.body);
+  return panel;
+}
+
+function cveAction() {
+  const action = document.createElement('div');
+  action.className = 'cve-action';
+  action.hidden = true;
+  const picked = document.createElement('strong');
+  picked.className = 'cve-picked';
+  const label = document.createElement('label');
+  label.append(document.createTextNode('Host'));
+  const select = document.createElement('select');
+  select.className = 'cve-host';
+  label.append(select);
+  const go = buttonWithIcon('Build and load', 'upload', 'primary');
+  go.addEventListener('click', () => applyCve(go));
+  action.append(picked, label, go);
+  return action;
+}
+
+function boardHostNames() {
+  return [...document.querySelectorAll('#host-list [data-host]')]
+    .map((card) => card.dataset.host)
+    .filter(Boolean);
+}
+
+function cveRow(item) {
+  const row = document.createElement(canOperate() ? 'button' : 'div');
+  row.className = 'cve-row';
+  row.dataset.id = item.id || '';
+  if (row.tagName === 'BUTTON') {
+    row.type = 'button';
+    row.addEventListener('click', () => selectCve(item));
+  }
+  const id = document.createElement('strong');
+  id.textContent = item.id || '';
+  const title = document.createElement('span');
+  title.textContent = item.title || '';
+  row.append(id, title);
+  return row;
+}
+
+function showCveFeedback(kind, message) {
+  const panel = document.querySelector('#cve-panel');
+  if (!panel) return;
+  const error = panel.querySelector('.cve-error');
+  const status = panel.querySelector('.cve-status');
+  if (kind === 'error') {
+    status.hidden = true;
+    status.textContent = '';
+    error.hidden = false;
+    error.textContent = message;
+    return;
+  }
+  error.hidden = true;
+  error.textContent = '';
+  status.hidden = false;
+  status.className = kind === 'pending' ? 'cve-status reading' : 'cve-status';
+  status.textContent = message;
+}
+
+function selectCve(item) {
+  const panel = document.querySelector('#cve-panel');
+  const action = panel.querySelector('.cve-action');
+  if (!action) return;
+  const select = action.querySelector('select');
+  select.replaceChildren();
+  for (const name of boardHostNames()) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.append(option);
+  }
+  action.dataset.id = item.id || '';
+  action.querySelector('.cve-picked').textContent = item.id || '';
+  for (const row of panel.querySelectorAll('.cve-row')) {
+    row.classList.toggle('is-selected', row.dataset.id === item.id);
+  }
+  action.hidden = false;
+  if (!select.options.length) showCveFeedback('error', 'No host is on the board.');
+}
+
+async function applyCve(button) {
+  const panel = document.querySelector('#cve-panel');
+  const action = panel.querySelector('.cve-action');
+  const id = action.dataset.id || '';
+  const host = action.querySelector('select').value;
+  if (!id || !host) {
+    showCveFeedback('error', host ? 'Choose a CVE.' : 'No host is on the board.');
+    return;
+  }
+  cveBusy = true;
+  button.disabled = true;
+  const refresh = panel.querySelector('.cve-refresh');
+  if (refresh) refresh.disabled = true;
+  showCveFeedback('pending', `Building ${id} and loading it on ${host}.`);
+  try {
+    const result = await api(`/api/hosts/${encodeURIComponent(host)}/cve-load`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    showCveFeedback('ok', result.message || `Built and loaded ${id} on ${host}.`);
+    const card = document.querySelector(`#host-list [data-host="${CSS.escape(host)}"]`);
+    if (card) {
+      await renderHost(card, host);
+      if (result.report) showOutput(card, result.report);
+    }
+  } catch (err) {
+    showCveFeedback('error', err.message || 'upatch source is unavailable');
+  } finally {
+    cveBusy = false;
+    if (button.isConnected) button.disabled = false;
+    if (refresh && refresh.isConnected) refresh.disabled = false;
+  }
+}
+
+async function renderCves(refresh) {
+  const panel = document.querySelector('#cve-panel');
+  if (!panel) return;
+  const list = panel.querySelector('.cve-list');
+  const error = panel.querySelector('.cve-error');
+  const button = panel.querySelector('.cve-refresh');
+  const selected = panel.querySelector('.cve-action')?.dataset.id || '';
+  button.disabled = true;
+  if (!list.childElementCount) {
+    const reading = document.createElement('p');
+    reading.className = 'reading';
+    reading.textContent = 'Reading the upatch feed.';
+    list.append(reading);
+  }
+  try {
+    const data = await api(`/api/upatch-cves${refresh ? '?refresh=1' : ''}`);
+    error.hidden = true;
+    error.textContent = '';
+    list.replaceChildren();
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = 'The feed has no CVEs.';
+      list.append(empty);
+      return;
+    }
+    for (const item of items) list.append(cveRow(item));
+    if (selected) {
+      const match = [...list.querySelectorAll('.cve-row')].find((row) => row.dataset.id === selected);
+      const action = panel.querySelector('.cve-action');
+      if (match) match.classList.add('is-selected');
+      else if (action) action.hidden = true;
+    }
+  } catch (err) {
+    const reading = list.querySelector('.reading');
+    if (reading) reading.remove();
+    const status = panel.querySelector('.cve-status');
+    if (status) {
+      status.hidden = true;
+      status.textContent = '';
+    }
+    error.hidden = false;
+    error.textContent = err.message || 'upatch feed is unavailable';
+  } finally {
+    if (button.isConnected) button.disabled = cveBusy;
   }
 }
 
@@ -1057,7 +1264,8 @@ function collectSettings() {
       host: fieldValue(operator, 'host'),
       user: fieldValue(operator, 'user'),
       shirudo: fieldValue(operator, 'shirudo'),
-      keysDir: fieldValue(operator, 'keysDir')
+      keysDir: fieldValue(operator, 'keysDir'),
+      genVmlinuxH: fieldValue(operator, 'genVmlinuxH')
     },
     targets: [...list.querySelectorAll(':scope > .settings-host')].map((row) => ({
       name: fieldValue(row, 'name'),
@@ -1080,7 +1288,8 @@ async function renderSettings() {
       textField('Host', data.operator.host, 'host'),
       textField('User', data.operator.user, 'user'),
       textField('Shirudo', data.operator.shirudo, 'shirudo'),
-      textField('Keys directory', data.operator.keysDir, 'keysDir')
+      textField('Keys directory', data.operator.keysDir, 'keysDir'),
+      textField('gen-vmlinux-h', data.operator.genVmlinuxH, 'genVmlinuxH')
     );
     list.replaceChildren(...data.targets.map((target) => settingsHostRow(target)));
   } catch (err) {

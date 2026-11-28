@@ -1,14 +1,15 @@
 {
   "operator": {
-    "host": "shirudo-op",
-    "user": "steven",
+    "host": "192.0.2.20",
+    "user": "operator",
     "shirudo": "/usr/bin/shirudo",
-    "keysDir": "/absolute/path/to/bpf-key-directory"
+    "keysDir": "/var/lib/shirudo/keys",
+    "genVmlinuxH": "/usr/lib/shirudo/gen-vmlinux-h"
   },
   "targets": [
     {
-      "name": "kore",
-      "host": "10.100.100.90",
+      "name": "edge",
+      "host": "192.0.2.10",
       "user": "root",
       "shirudo": "/run/shirudo/runtime/usr/bin/shirudo"
     }

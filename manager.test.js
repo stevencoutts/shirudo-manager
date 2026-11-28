@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createApp } from './server.js';
+import { createApp, UPATCH_FEED_URL } from './server.js';
 import { runRemote } from './ssh.js';
 import { btfScript, loadHosts, redact, remoteCommand, resolveBuildName, sourceBuildScript, unloadBuildScript } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const keysDir = '/srv/operator/bpf-keys';
+const genVmlinuxH = '/opt/shirudo/gen-vmlinux-h';
 
 function hosts() {
   return loadHosts({
@@ -18,11 +19,12 @@ function hosts() {
       host: 'shirudo-op',
       user: 'steven',
       shirudo: '/usr/bin/shirudo',
-      keysDir
+      keysDir,
+      genVmlinuxH
     },
     targets: [{
-      name: 'kore',
-      host: '10.100.100.90',
+      name: 'edge',
+      host: '192.0.2.10',
       user: 'root',
       shirudo: '/run/shirudo/runtime/usr/bin/shirudo'
     }]
@@ -31,9 +33,17 @@ function hosts() {
 
 test('hosts file rejects a relative keys directory and hides it from redacted errors', () => {
   assert.throws(() => loadHosts({
-    operator: { host: 'op', user: 'steven', shirudo: '/usr/bin/shirudo', keysDir: 'keys' },
-    targets: [{ name: 'kore', host: 'kore', user: 'root', shirudo: '/usr/bin/shirudo' }]
+    operator: { host: 'op', user: 'steven', shirudo: '/usr/bin/shirudo', keysDir: 'keys', genVmlinuxH },
+    targets: [{ name: 'edge', host: 'edge', user: 'root', shirudo: '/usr/bin/shirudo' }]
   }));
+  assert.throws(() => loadHosts({
+    operator: { host: 'op', user: 'steven', shirudo: '/usr/bin/shirudo', keysDir, genVmlinuxH: 'gen-vmlinux-h' },
+    targets: [{ name: 'edge', host: 'edge', user: 'root', shirudo: '/usr/bin/shirudo' }]
+  }), /genVmlinuxH/);
+  assert.throws(() => loadHosts({
+    operator: { host: 'op', user: 'steven', shirudo: '/usr/bin/shirudo', keysDir, genVmlinuxH: '/opt/gen vmlinux' },
+    targets: [{ name: 'edge', host: 'edge', user: 'root', shirudo: '/usr/bin/shirudo' }]
+  }), /genVmlinuxH/);
   assert.equal(redact(`cannot read ${keysDir}/key.pem`, [keysDir]), 'cannot read [redacted]/key.pem');
 });
 
@@ -80,11 +90,13 @@ test('build name defaults from a .bpf.c stem and the script hides the keys direc
     name: 'block-8080',
     keysB64: Buffer.from(keysDir).toString('base64'),
     sourceLength: 12,
-    btfLength: 34
+    btfLength: 34,
+    genVmlinuxH
   });
   assert.equal(script.includes(keysDir), false);
   assert.equal(script.includes('bpftool'), false);
-  assert.match(script, /gen-vmlinux-h/);
+  assert.equal(script.includes(genVmlinuxH), true);
+  assert.equal(script.includes('/home/'), false);
   assert.match(script, /umask 077/);
   assert.match(script, /mktemp -d/);
   assert.match(script, /upatch info --json/);
@@ -195,13 +207,13 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     const denied = await call(server, 'GET', '/api/hosts', { token: 'nope-nope-nope-no' });
     assert.equal(denied.status, 401);
 
-    const state = await call(server, 'GET', '/api/hosts/kore/state', { token });
+    const state = await call(server, 'GET', '/api/hosts/edge/state', { token });
     assert.equal(state.status, 200);
     assert.equal(state.body.status, 'ok');
     assert.equal(state.body.unloadable[0].name, 'basic');
     assert.equal(JSON.stringify(state.body).includes(keysDir), false);
 
-    const loaded = await call(server, 'POST', '/api/hosts/kore/load', {
+    const loaded = await call(server, 'POST', '/api/hosts/edge/load', {
       token,
       contentType: 'application/octet-stream',
       body: Buffer.from('signed-load')
@@ -209,7 +221,7 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     assert.equal(loaded.status, 200);
     assert.match(loaded.body.report, /loaded/);
 
-    const unloaded = await call(server, 'POST', '/api/hosts/kore/unload', {
+    const unloaded = await call(server, 'POST', '/api/hosts/edge/unload', {
       token,
       contentType: 'application/json',
       body: JSON.stringify({ name: 'basic', payloadSha256: 'ab'.repeat(32) })
@@ -218,7 +230,7 @@ test('status, load, and unload round-trip through a fake ssh', async () => {
     assert.match(unloaded.body.report, /ok/);
     assert.equal(JSON.stringify(unloaded.body).includes(keysDir), false);
 
-    const badName = await call(server, 'POST', '/api/hosts/kore/unload', {
+    const badName = await call(server, 'POST', '/api/hosts/edge/unload', {
       token,
       contentType: 'application/json',
       body: JSON.stringify({ name: 'basic;rm', payloadSha256: 'ab'.repeat(32) })
@@ -309,7 +321,7 @@ test('login failure, viewer load, admin users, and last admin', async () => {
     const viewerToken = viewerLogin.body.token;
     const viewerHosts = await call(server, 'GET', '/api/hosts', { token: viewerToken });
     assert.equal(viewerHosts.status, 200);
-    const forbiddenLoad = await call(server, 'POST', '/api/hosts/kore/load', {
+    const forbiddenLoad = await call(server, 'POST', '/api/hosts/edge/load', {
       token: viewerToken,
       contentType: 'application/octet-stream',
       body: Buffer.from('signed-load')
@@ -417,7 +429,7 @@ test('build is operator-only and a fake ssh returns info and base64', async () =
       body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
     });
     assert.equal(viewerLogin.status, 200);
-    const forbidden = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+    const forbidden = await call(server, 'POST', '/api/hosts/edge/build?name=demo', {
       token: viewerLogin.body.token,
       contentType: 'text/plain',
       body: source
@@ -425,20 +437,20 @@ test('build is operator-only and a fake ssh returns info and base64', async () =
     assert.equal(forbidden.status, 403);
     assert.deepEqual(forbidden.body, { error: 'forbidden' });
 
-    const empty = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+    const empty = await call(server, 'POST', '/api/hosts/edge/build?name=demo', {
       token,
       contentType: 'text/plain',
       body: ''
     });
     assert.equal(empty.status, 400);
-    const nul = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+    const nul = await call(server, 'POST', '/api/hosts/edge/build?name=demo', {
       token,
       contentType: 'text/plain',
       body: Buffer.from('int x;\0', 'utf8')
     });
     assert.equal(nul.status, 400);
     assert.equal(nul.body.error, 'source contains NUL');
-    const missing = await call(server, 'POST', '/api/hosts/kore/build', {
+    const missing = await call(server, 'POST', '/api/hosts/edge/build', {
       token,
       contentType: 'text/plain',
       body: source
@@ -446,7 +458,7 @@ test('build is operator-only and a fake ssh returns info and base64', async () =
     assert.equal(missing.status, 400);
     assert.equal(missing.body.error, 'upatch name is required');
 
-    const built = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+    const built = await call(server, 'POST', '/api/hosts/edge/build?name=demo', {
       token,
       contentType: 'text/plain',
       body: source
@@ -469,6 +481,8 @@ test('build is operator-only and a fake ssh returns info and base64', async () =
     assert.equal(builds.length, 1);
     assert.equal(builds[0].script.includes(keysDir), false);
     assert.equal(builds[0].remote.includes(keysDir), false);
+    assert.equal(builds[0].script.includes(genVmlinuxH), true);
+    assert.equal(builds[0].script.includes('/home/'), false);
     assert.equal(builds[0].remote.includes('SHIRUDO_SRC_MARKER'), false);
     assert.equal(builds[0].script.includes('SHIRUDO_SRC_MARKER'), false);
     assert.equal(builds[0].bytes, Buffer.byteLength(source) + Buffer.byteLength('fake-btf'));
@@ -576,12 +590,13 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     host: '10.2.2.2',
     user: 'builder',
     shirudo: '/usr/local/bin/shirudo',
-    keysDir: nextKeys
+    keysDir: nextKeys,
+    genVmlinuxH
   };
   const targets = [
     {
-      name: 'kore',
-      host: '10.100.100.90',
+      name: 'edge',
+      host: '192.0.2.10',
       user: 'root',
       shirudo: '/run/shirudo/runtime/usr/bin/shirudo'
     },
@@ -653,22 +668,25 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     const operatorHosts = await call(server, 'GET', '/api/hosts', { token: operatorToken });
     assert.equal(JSON.stringify(viewerHosts.body).includes(keysDir), false);
     assert.equal(JSON.stringify(operatorHosts.body).includes(keysDir), false);
-    assert.deepEqual(viewerHosts.body.targets, [{ name: 'kore', host: '10.100.100.90' }]);
+    assert.deepEqual(viewerHosts.body.targets, [{ name: 'edge', host: '192.0.2.10' }]);
 
     const current = await call(server, 'GET', '/api/settings', { token });
     assert.equal(current.status, 200);
     assert.equal(current.body.operator.keysDir, keysDir);
-    assert.deepEqual(Object.keys(current.body.operator).sort(), ['host', 'keysDir', 'shirudo', 'user']);
+    assert.deepEqual(Object.keys(current.body.operator).sort(), ['genVmlinuxH', 'host', 'keysDir', 'shirudo', 'user']);
     assert.equal(JSON.stringify(await call(server, 'GET', '/api/hosts', { token })).includes(keysDir), false);
 
     const invalid = [
       [{ operator: { ...operatorBody, keysDir: 'keys' }, targets }, 'operator keysDir must be an absolute path'],
       [{ operator: { ...operatorBody, keysDir: '/tmp/../secret-keys' }, targets }, 'operator keysDir must be an absolute path'],
+      [{ operator: { ...operatorBody, genVmlinuxH: 'gen-vmlinux-h' }, targets }, 'operator genVmlinuxH must be an absolute path'],
+      [{ operator: { ...operatorBody, genVmlinuxH: '/tmp/../gen-vmlinux-h' }, targets }, 'operator genVmlinuxH must be an absolute path'],
+      [{ operator: { ...operatorBody, genVmlinuxH: '/opt/gen vmlinux' }, targets }, 'operator genVmlinuxH must be an absolute path'],
       [{ operator: { ...operatorBody, host: '' }, targets }, 'operator host is invalid'],
       [{ operator: operatorBody, targets: [] }, 'hosts file has no targets'],
       [{ operator: operatorBody, targets: [{ ...targets[0], name: 'bad name' }] }, 'target name is invalid'],
-      [{ operator: operatorBody, targets: [{ ...targets[0], name: 'kore/../x' }] }, 'target name is invalid'],
-      [{ operator: operatorBody, targets: [targets[0], { ...targets[1], name: 'kore' }] }, 'duplicate target kore'],
+      [{ operator: operatorBody, targets: [{ ...targets[0], name: 'edge/../x' }] }, 'target name is invalid'],
+      [{ operator: operatorBody, targets: [targets[0], { ...targets[1], name: 'edge' }] }, 'duplicate target edge'],
       [{ operator: { ...operatorBody, port: 22 }, targets }, 'operator is invalid'],
       [{ operator: operatorBody, targets: [{ ...targets[0], identity: '/tmp/id' }] }, 'target is invalid'],
       [{ operator: operatorBody, targets, ProxyCommand: 'evil' }, 'hosts body is invalid']
@@ -707,7 +725,7 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     assert.deepEqual(fs.readdirSync(dir).filter((name) => name.includes('.tmp')), []);
 
     const listed = await call(server, 'GET', '/api/hosts', { token: viewerToken });
-    assert.deepEqual(listed.body.targets.map((item) => item.name), ['kore', 'spare']);
+    assert.deepEqual(listed.body.targets.map((item) => item.name), ['edge', 'spare']);
     assert.equal(JSON.stringify(listed.body).includes(nextKeys), false);
 
     const patchedOperator = { ...operatorBody, host: '10.3.3.3' };
@@ -717,7 +735,7 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
       body: JSON.stringify({ operator: patchedOperator, targets })
     });
     assert.equal(patched.status, 200);
-    assert.deepEqual(patched.body.targets.map((item) => item.name), ['kore', 'spare']);
+    assert.deepEqual(patched.body.targets.map((item) => item.name), ['edge', 'spare']);
     assert.equal(patched.body.operator.host, '10.3.3.3');
     assert.deepEqual(loadHosts(fs.readFileSync(hostsFile, 'utf8')).targets, targets);
 
@@ -729,14 +747,15 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     assert.equal(calls.some((item) => item.host === '10.9.9.9' && item.user === 'root'), true);
 
     calls.length = 0;
-    const built = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+    const built = await call(server, 'POST', '/api/hosts/edge/build?name=demo', {
       token,
       contentType: 'text/plain',
       body: 'int x;\n'
     });
     assert.equal(built.status, 200, JSON.stringify(built.body));
     assert.equal(JSON.stringify(built.body).includes(nextKeys), false);
-    assert.equal(calls.some((item) => item.host === '10.3.3.3' && item.user === 'builder' && item.script.includes('gen-vmlinux-h')), true);
+    assert.equal(calls.some((item) => item.host === '10.3.3.3' && item.user === 'builder' && item.script.includes(genVmlinuxH)), true);
+    assert.equal(calls.every((item) => item.script.includes('/home/') === false), true);
     assert.equal(calls.every((item) => item.script.includes(nextKeys) === false), true);
 
     calls.length = 0;
@@ -758,7 +777,7 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     assert.equal(fs.readFileSync(hostsFile).equals(snapshot), true);
 
     explode = `cannot read ${nextKeys}/key.pem`;
-    const blown = await call(server, 'GET', '/api/hosts/kore/state', { token: viewerToken });
+    const blown = await call(server, 'GET', '/api/hosts/edge/state', { token: viewerToken });
     assert.equal(blown.status, 502);
     assert.equal(JSON.stringify(blown.body).includes(nextKeys), false);
     assert.equal(JSON.stringify(blown.body).includes(keysDir), false);
@@ -767,5 +786,415 @@ test('admin can read and replace hosts; other roles cannot see keysDir', async (
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
     if (liveBefore != null) assert.equal(fs.statSync(liveHosts).mtimeMs, liveBefore);
+  }
+});
+
+const SAMPLE_FEED = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>upatch.dev: newest upatches</title>
+    <item>
+      <title>CVE-2026-88069: Pandora mitigation</title>
+      <link>https://upatch.dev/cve/CVE-2026-88069</link>
+      <guid isPermaLink="true">https://upatch.dev/cve/CVE-2026-88069</guid>
+      <pubDate>Wed, 25 Nov 2026 16:31:36 GMT</pubDate>
+      <description>Refuses Pandora archive extractor writes outside a task&apos;s extracted directory. Status: vetted.</description>
+    </item>
+    <item>
+      <title>CVE-2026-9558: Mautic mitigation</title>
+      <link>javascript:alert(1)</link>
+      <pubDate>Wed, 25 Nov 2026 14:35:57 GMT</pubDate>
+      <description>Refuses subprocess execution.</description>
+    </item>
+  </channel>
+</rss>`;
+
+test('upatch cve list is cached, readable by every role, and a bad feed is an error', async () => {
+  assert.equal(UPATCH_FEED_URL, 'https://upatch.dev/feed.xml');
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-cve.json`);
+  let calls = 0;
+  let mode = 'ok';
+  const app = createApp({
+    hosts: hosts(),
+    token: 'test-token-value-1',
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile,
+    fetchUpatchFeed: async (...args) => {
+      calls += 1;
+      assert.equal(args.length, 0);
+      if (mode === 'down') throw new Error(`connect refused ${keysDir}`);
+      if (mode === 'bad') return '<rss><channel></channel></rss>';
+      if (mode === 'big') return 'x'.repeat(256 * 1024 + 1);
+      return SAMPLE_FEED;
+    }
+  });
+  const server = await listen(app);
+  try {
+    const anon = await call(server, 'GET', '/api/upatch-cves', { token: '' });
+    assert.equal(anon.status, 401);
+    assert.equal(calls, 0);
+
+    const login = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    assert.equal(login.status, 200);
+    const token = login.body.token;
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1', role: 'operator' })
+    });
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    const operatorLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1' })
+    });
+
+    const [first, second] = await Promise.all([
+      call(server, 'GET', '/api/upatch-cves', { token }),
+      call(server, 'GET', '/api/upatch-cves', { token: viewerLogin.body.token })
+    ]);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(first.body.source, 'https://upatch.dev/feed.xml');
+    assert.deepEqual(first.body.items, [
+      {
+        id: 'CVE-2026-88069',
+        title: 'Pandora mitigation',
+        link: 'https://upatch.dev/cve/CVE-2026-88069',
+        date: 'Wed, 25 Nov 2026 16:31:36 GMT'
+      },
+      {
+        id: 'CVE-2026-9558',
+        title: 'Mautic mitigation',
+        link: null,
+        date: 'Wed, 25 Nov 2026 14:35:57 GMT'
+      }
+    ]);
+    assert.equal(JSON.stringify(first.body).includes(keysDir), false);
+    assert.equal(JSON.stringify(first.body).includes('&apos;'), false);
+
+    const cached = await call(server, 'GET', '/api/upatch-cves', { token: operatorLogin.body.token });
+    assert.equal(cached.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(cached.body.items[0].id, 'CVE-2026-88069');
+
+    const refreshed = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token });
+    assert.equal(refreshed.status, 200);
+    assert.equal(calls, 2);
+
+    mode = 'down';
+    const down = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token: viewerLogin.body.token });
+    assert.equal(down.status, 502);
+    assert.equal(down.body.error, 'upatch feed is unavailable');
+    assert.equal(JSON.stringify(down.body).includes(keysDir), false);
+    const stillCached = await call(server, 'GET', '/api/upatch-cves', { token });
+    assert.equal(stillCached.status, 200);
+    assert.equal(stillCached.body.items.length, 2);
+    assert.equal(calls, 3);
+
+    mode = 'bad';
+    const badFeed = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token });
+    assert.equal(badFeed.status, 502);
+    assert.equal(badFeed.body.error, 'upatch feed is invalid');
+
+    mode = 'big';
+    const big = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token });
+    assert.equal(big.status, 502);
+    assert.equal(big.body.error, 'upatch feed is too large');
+  } finally {
+    server.close();
+    fs.rmSync(usersFile, { force: true });
+  }
+});
+
+test('upatch feed reader talks only to the configured stub', async () => {
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-cve-stub.json`);
+  const seen = [];
+  const stub = http.createServer((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization, cookie: req.headers.cookie, agent: req.headers['user-agent'] });
+    if (req.url === '/slow') return;
+    if (req.url === '/down') {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      res.end('down');
+      return;
+    }
+    if (req.url === '/big') {
+      const body = Buffer.alloc(300 * 1024, 0x61);
+      res.writeHead(200, { 'content-type': 'application/rss+xml', 'content-length': String(body.length) });
+      res.end(body);
+      return;
+    }
+    if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'application/rss+xml' });
+      res.write('x'.repeat(200 * 1024));
+      res.end('y'.repeat(100 * 1024));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' });
+    res.end(SAMPLE_FEED);
+  });
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${stub.address().port}`;
+  const app = createApp({
+    hosts: hosts(),
+    token: 'test-token-value-1',
+    identity: '/tmp/not-a-real-key',
+    sshBin: 'ssh',
+    usersFile,
+    feedUrl: `${base}/feed.xml`
+  });
+  const server = await listen(app);
+  try {
+    const login = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    const token = login.body.token;
+    const listed = await call(server, 'GET', '/api/upatch-cves', { token });
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    assert.equal(listed.body.items[0].id, 'CVE-2026-88069');
+    assert.equal(listed.body.items[0].title, 'Pandora mitigation');
+    assert.equal(listed.body.items[0].link, 'https://upatch.dev/cve/CVE-2026-88069');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, '/feed.xml');
+    assert.equal(seen[0].authorization, undefined);
+    assert.equal(seen[0].cookie, undefined);
+    assert.equal(seen[0].agent, 'shirudo-manager');
+    assert.equal(JSON.stringify(seen).includes(keysDir), false);
+    assert.equal(JSON.stringify(seen).includes('upatch.dev'), false);
+
+    async function expectFeed(feedUrl, feedTimeoutMs, status, error) {
+      const next = createApp({
+        hosts: hosts(),
+        token: 'test-token-value-1',
+        identity: '/tmp/not-a-real-key',
+        sshBin: 'ssh',
+        usersFile,
+        feedUrl,
+        feedTimeoutMs
+      });
+      const nextServer = await listen(next);
+      try {
+        const signedIn = await call(nextServer, 'POST', '/api/login', {
+          token: '',
+          contentType: 'application/json',
+          body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+        });
+        assert.equal(signedIn.status, 200);
+        const result = await call(nextServer, 'GET', '/api/upatch-cves', { token: signedIn.body.token });
+        assert.equal(result.status, status, JSON.stringify(result.body));
+        assert.equal(result.body.error, error);
+      } finally {
+        nextServer.close();
+      }
+    }
+
+    await expectFeed(`${base}/down`, undefined, 502, 'upatch feed is unavailable');
+    await expectFeed(`${base}/big`, undefined, 502, 'upatch feed is too large');
+    await expectFeed(`${base}/stream`, undefined, 502, 'upatch feed is too large');
+    await expectFeed(`${base}/slow`, 300, 502, 'upatch feed is unavailable');
+  } finally {
+    server.close();
+    stub.closeAllConnections?.();
+    await new Promise((resolve) => stub.close(resolve));
+    fs.rmSync(usersFile, { force: true });
+  }
+});
+
+test('cve build-and-load uses the fetched source or signed bytes, and viewers cannot', async () => {
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-cve-load.json`);
+  const wrapper = path.join(os.tmpdir(), `shirudo-ssh-cve-${process.pid}.sh`);
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(here, 'tests', 'fake-ssh.js'))} "$@"\n`, { mode: 0o755 });
+  const board = hosts();
+  board.targets.push({
+    name: 'spare',
+    host: '192.0.2.20',
+    user: 'root',
+    shirudo: '/usr/bin/shirudo'
+  });
+  const source = 'int BPF_PROG(demo) { return 0; }\n/* SHIRUDO_SRC_MARKER */\n';
+  const signed = Buffer.from('already-signed-upatch');
+  const tree = (slug) => `<a href="https://github.com/copper-helm/upatch-registry/tree/main/upatches/${slug}">source</a>`;
+  const urls = [];
+  const calls = [];
+  let fail = false;
+  const app = createApp({
+    hosts: board,
+    token: 'test-token-value-1',
+    identity: wrapper,
+    sshBin: wrapper,
+    usersFile,
+    run: (options) => {
+      const input = Buffer.from(options.input || Buffer.alloc(0));
+      calls.push({ host: options.host, script: options.script, input });
+      return runRemote({ ...options, sshBin: wrapper, input });
+    },
+    fetchUpatch: async (url) => {
+      urls.push(url);
+      if (fail) throw new Error('connect refused');
+      if (url === 'https://upatch.dev/cve/CVE-2026-88069') return tree('cve-2026-88069');
+      if (url === 'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-88069') {
+        return JSON.stringify([{
+          name: 'cve-2026-88069-extractor-block.bpf.c',
+          type: 'file',
+          download_url: 'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c'
+        }]);
+      }
+      if (url === 'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c') {
+        return source;
+      }
+      if (url === 'https://upatch.dev/cve/CVE-2026-99999') return tree('cve-2026-99999');
+      if (url === 'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-99999') {
+        return JSON.stringify([{
+          name: 'cve-2026-99999.upatch',
+          type: 'file',
+          download_url: 'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-99999/cve-2026-99999.upatch'
+        }]);
+      }
+      if (url === 'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-99999/cve-2026-99999.upatch') {
+        return signed;
+      }
+      if (url === 'https://upatch.dev/cve/CVE-2026-11111') return tree('cve-2026-11111');
+      if (url === 'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-11111') {
+        return JSON.stringify([
+          { name: 'README.md', type: 'file', download_url: 'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-11111/README.md' },
+          { name: 'x.bpf.c', type: 'file', download_url: 'https://evil.example/x.bpf.c' }
+        ]);
+      }
+      throw new Error(`unexpected upatch url ${url}`);
+    }
+  });
+  const server = await listen(app);
+  try {
+    const login = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    assert.equal(login.status, 200);
+    const token = login.body.token;
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1', role: 'operator' })
+    });
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    const operatorLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1' })
+    });
+
+    const forbidden = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token: viewerLogin.body.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-88069' })
+    });
+    assert.equal(forbidden.status, 403);
+    assert.deepEqual(forbidden.body, { error: 'forbidden' });
+    assert.equal(urls.length, 0);
+    assert.equal(calls.length, 0);
+
+    const missing = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-11111' })
+    });
+    assert.equal(missing.status, 422, JSON.stringify(missing.body));
+    assert.equal(missing.body.error, 'this CVE has no fetchable upatch');
+    assert.equal(calls.length, 0);
+    assert.equal(urls.some((url) => url.includes('evil.example')), false);
+    assert.equal(urls.some((url) => url.endsWith('.bpf.c')), false);
+
+    fail = true;
+    const down = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token: operatorLogin.body.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-88069' })
+    });
+    assert.equal(down.status, 502);
+    assert.equal(down.body.error, 'upatch source is unavailable');
+    assert.equal(calls.length, 0);
+    fail = false;
+    urls.length = 0;
+
+    const built = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-88069' })
+    });
+    assert.equal(built.status, 200, JSON.stringify(built.body));
+    assert.equal(built.body.message, 'Built and loaded CVE-2026-88069 on spare.');
+    assert.match(built.body.report, /"category":"loaded"/);
+    assert.equal(JSON.stringify(built.body).includes(keysDir), false);
+    assert.equal(JSON.stringify(built.body).includes('SHIRUDO_SRC_MARKER'), false);
+    assert.equal(JSON.stringify(built.body).includes('upatchBase64'), false);
+    assert.deepEqual(urls, [
+      'https://upatch.dev/cve/CVE-2026-88069',
+      'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-88069',
+      'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c'
+    ]);
+    const btf = calls.filter((item) => item.script.includes('/sys/kernel/btf/vmlinux'));
+    const compiles = calls.filter((item) => item.script.includes('gen-vmlinux-h'));
+    const loads = calls.filter((item) => item.script.includes('upatch load'));
+    assert.equal(btf.length, 1);
+    assert.equal(btf[0].host, '192.0.2.20');
+    assert.equal(compiles.length, 1);
+    assert.equal(compiles[0].host, 'shirudo-op');
+    assert.equal(compiles[0].script.includes(keysDir), false);
+    assert.equal(compiles[0].script.includes('CVE-2026-88069.bpf.c'), true);
+    assert.equal(compiles[0].script.includes(genVmlinuxH), true);
+    assert.equal(compiles[0].input.includes(Buffer.from('SHIRUDO_SRC_MARKER')), true);
+    assert.equal(compiles[0].input.subarray(0, Buffer.byteLength(source)).equals(Buffer.from(source)), true);
+    assert.equal(loads.length, 1);
+    assert.equal(loads[0].host, '192.0.2.20');
+    assert.equal(loads[0].input.equals(Buffer.from('signed-build-bytes')), true);
+    assert.equal(calls.some((item) => item.host === '192.0.2.10'), false);
+
+    urls.length = 0;
+    const before = calls.length;
+    const pushed = await call(server, 'POST', '/api/hosts/edge/cve-load', {
+      token: operatorLogin.body.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-99999' })
+    });
+    assert.equal(pushed.status, 200, JSON.stringify(pushed.body));
+    assert.equal(pushed.body.message, 'Loaded CVE-2026-99999 on edge.');
+    const extra = calls.slice(before);
+    assert.equal(extra.some((item) => item.script.includes('gen-vmlinux-h')), false);
+    assert.equal(extra.some((item) => item.script.includes('/sys/kernel/btf/vmlinux')), false);
+    assert.equal(extra.length, 1);
+    assert.equal(extra[0].host, '192.0.2.10');
+    assert.equal(extra[0].script.includes('upatch load'), true);
+    assert.equal(extra[0].input.equals(signed), true);
+  } finally {
+    server.close();
+    fs.rmSync(wrapper, { force: true });
+    fs.rmSync(usersFile, { force: true });
   }
 });

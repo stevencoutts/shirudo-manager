@@ -4,7 +4,7 @@ A small Docker web app for the lab. It reads `shirudo status` and `upatch list` 
 
 The board can submit a `.bpf.c`. The manager reads that target's kernel BTF, and the operator compiles and signs the upatch. The keys never leave the operator. A build does not load the result; an operator loads those bytes afterwards. `keysDir` is the key directory on the operator.
 
-kore has Block-9.9.9.9 and block-8080 loaded. Unload needs the real BPF key directory on the operator, the `keysDir` path. The example `keysDir` is still a placeholder.
+edge is the example target. Loaded upatches show as green shield chips. Unload needs the BPF key directory on the operator, the `keysDir` path. The example `keysDir` is a placeholder.
 
 ## Run
 
@@ -27,7 +27,7 @@ A viewer can read host status. An operator can also build, load, and unload upat
 
 The operator account needs `memlock` unlimited, which the lab operator already has. Target commands use the runtime binary, `/run/shirudo/runtime/usr/bin/shirudo`.
 
-On Docker Desktop for Mac the container may not reach `10.100.100.90`. Run it on the Linux host that can, or from this directory with Node 22:
+On Docker Desktop for Mac the container may not reach `192.0.2.10`. Run it on the Linux host that can, or from this directory with Node 22:
 
 ```bash
 export MANAGER_TOKEN="$(openssl rand -hex 24)"
@@ -55,14 +55,14 @@ Login. Username and password are empty, and the Login button is green.
 
 ![Login](docs/screenshots/login.png)
 
-kore collapsed, with green shield chips for Block-9.9.9.9 and block-8080, and an ok verdict.
+edge collapsed, with green shield chips for Block-9.9.9.9, block-8080, and sample-block, and an ok verdict.
 
-![kore collapsed](docs/screenshots/kore-collapsed.png)
+![edge collapsed](docs/screenshots/edge-collapsed.png)
 
-kore open: stats, conditions, the loaded upatches, the build editor, and load.
+edge open: stats, conditions, and the loaded upatches. Build and Load start closed.
 
-![kore open](docs/screenshots/kore-expanded.png)
+![edge open](docs/screenshots/edge-expanded.png)
 
-Settings. The keys directory field is empty in this shot.
+Settings. Operator and host fields use the documentation placeholders. The keys directory field is empty.
 
 ![Settings](docs/screenshots/settings.png)

@@ -36,7 +36,8 @@ export function loadHosts(raw) {
     host: check(data.operator?.host, HOST_RE, 'operator host is invalid'),
     user: check(data.operator?.user, USER_RE, 'operator user is invalid'),
     shirudo: check(data.operator?.shirudo, BIN_RE, 'operator shirudo path is invalid'),
-    keysDir: check(data.operator?.keysDir, KEYDIR_RE, 'operator keysDir must be an absolute path')
+    keysDir: check(data.operator?.keysDir, KEYDIR_RE, 'operator keysDir must be an absolute path'),
+    genVmlinuxH: check(data.operator?.genVmlinuxH, KEYDIR_RE, 'operator genVmlinuxH must be an absolute path')
   };
   const targets = (data.targets || []).map((target) => ({
     name: check(target.name, NAME_RE, 'target name is invalid'),
@@ -54,7 +55,7 @@ export function loadHosts(raw) {
 }
 
 const HOSTS_FIELDS = new Set(['operator', 'targets']);
-const OPERATOR_FIELDS = new Set(['host', 'user', 'shirudo', 'keysDir']);
+const OPERATOR_FIELDS = new Set(['host', 'user', 'shirudo', 'keysDir', 'genVmlinuxH']);
 const TARGET_FIELDS = new Set(['name', 'host', 'user', 'shirudo']);
 
 function plainObject(value) {
@@ -165,12 +166,12 @@ export function btfScript() {
   ]);
 }
 
-export function sourceBuildScript({ bin, name, keysB64, sourceLength, btfLength }) {
+export function sourceBuildScript({ bin, name, keysB64, sourceLength, btfLength, genVmlinuxH }) {
   check(name, NAME_RE, 'upatch name is invalid');
   check(keysB64, /^[A-Za-z0-9+/]+=*$/, 'keys encoding is invalid');
+  const gen = check(genVmlinuxH, KEYDIR_RE, 'operator genVmlinuxH must be an absolute path');
   const srcN = byteLength(sourceLength, 'source length is invalid');
   const btfN = byteLength(btfLength, 'BTF length is invalid');
-  const gen = '/home/stevec/src/shirudo/tools/gen-vmlinux-h/gen-vmlinux-h';
   return lines([
     'set -euo pipefail',
     'ulimit -l unlimited',

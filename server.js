@@ -41,8 +41,248 @@ const MAX_UPATCH = 5 * 1024 * 1024;
 const MAX_SOURCE = 256 * 1024;
 const MAX_BTF = 16 * 1024 * 1024;
 const SESSION_MS = 12 * 60 * 60 * 1000;
+export const UPATCH_FEED_URL = 'https://upatch.dev/feed.xml';
+const FEED_MAX_BYTES = 256 * 1024;
+const FEED_TIMEOUT_MS = 8000;
+const FEED_CACHE_MS = 5 * 60 * 1000;
+const CVE_RE = /CVE-\d{4}-\d{4,}/;
+const CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/;
+const ARTIFACT_TIMEOUT_MS = 8000;
+// Observed on https://upatch.dev/cve/CVE-2026-88069 (HTML and the .md twin):
+// the page links the source tree
+// https://github.com/copper-helm/upatch-registry/tree/main/upatches/cve-2026-88069
+// and does not link a .upatch download. That tree's machine-readable listing is
+// https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-88069
+// whose .bpf.c download_url is
+// https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c
+// The file name is not the CVE id, so the listing is what we follow. The upatch
+// name is the CVE id: NAME_RE accepts CVE-2026-88069.
 
-export function createApp({ hosts: initialHosts, token, identity, sshBin, run = runRemote, usersFile, hostsFile } = {}) {
+function allowedArtifactUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return false;
+  if (url.hostname === 'upatch.dev') {
+    const id = url.pathname.startsWith('/cve/') ? url.pathname.slice('/cve/'.length) : '';
+    return CVE_ID_RE.test(id) && url.pathname === `/cve/${id}`;
+  }
+  if (url.hostname === 'api.github.com') {
+    return /^\/repos\/copper-helm\/upatch-registry\/contents\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}$/.test(url.pathname);
+  }
+  if (url.hostname === 'raw.githubusercontent.com') {
+    return /^\/copper-helm\/upatch-registry\/main\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:bpf\.c|upatch)$/.test(url.pathname);
+  }
+  return false;
+}
+
+function registrySlug(page) {
+  const match = String(page).match(/https:\/\/github\.com\/copper-helm\/upatch-registry\/tree\/main\/upatches\/([a-z0-9][a-z0-9_.-]{0,80})(?![A-Za-z0-9_.-])/);
+  return match ? match[1] : '';
+}
+
+function pickArtifact(slug, listingText) {
+  let files;
+  try {
+    files = JSON.parse(listingText);
+  } catch {
+    throw bad('this CVE has no fetchable upatch', 422);
+  }
+  if (!Array.isArray(files)) throw bad('this CVE has no fetchable upatch', 422);
+  const sources = [];
+  const signed = [];
+  for (const file of files) {
+    if (!file || file.type !== 'file' || typeof file.name !== 'string' || typeof file.download_url !== 'string') continue;
+    if (!allowedArtifactUrl(file.download_url)) continue;
+    const pathname = new URL(file.download_url).pathname;
+    if (pathname !== `/copper-helm/upatch-registry/main/upatches/${slug}/${file.name}`) continue;
+    if (file.name.endsWith('.bpf.c')) sources.push(file);
+    else if (file.name.endsWith('.upatch')) signed.push(file);
+  }
+  if (sources.length === 1) return { kind: 'source', url: sources[0].download_url };
+  if (sources.length === 0 && signed.length === 1) return { kind: 'upatch', url: signed[0].download_url };
+  throw bad('this CVE has no fetchable upatch', 422);
+}
+
+function acceptFor(url) {
+  const host = new URL(url).hostname;
+  if (host === 'api.github.com') return 'application/vnd.github+json';
+  if (url.endsWith('.upatch')) return 'application/octet-stream';
+  if (url.endsWith('.bpf.c')) return 'text/plain';
+  return 'text/html';
+}
+
+async function readLimited(url, maxBytes, timeoutMs) {
+  let current = url;
+  for (let hop = 0; hop < 4; hop++) {
+    if (!allowedArtifactUrl(current)) throw bad('upatch source is unavailable', 502);
+    let response;
+    try {
+      response = await fetch(current, {
+        method: 'GET',
+        redirect: 'manual',
+        credentials: 'omit',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          accept: acceptFor(current),
+          'user-agent': 'shirudo-manager'
+        }
+      });
+    } catch {
+      throw bad('upatch source is unavailable', 502);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
+      if (!location) throw bad('upatch source is unavailable', 502);
+      current = new URL(location, current).href;
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw bad('upatch source is unavailable', 502);
+    }
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw bad('upatch source is too large', 502);
+    }
+    if (!response.body) throw bad('upatch source is unavailable', 502);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) throw bad('upatch source is too large', 502);
+        chunks.push(Buffer.from(value));
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      if (err.status) throw err;
+      throw bad('upatch source is unavailable', 502);
+    }
+    return Buffer.concat(chunks);
+  }
+  throw bad('upatch source is unavailable', 502);
+}
+
+function codePoint(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 0x10ffff) return '';
+  if (value >= 0xd800 && value <= 0xdfff) return '';
+  return String.fromCodePoint(value);
+}
+
+function decodeXml(text) {
+  return text
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex) => codePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => codePoint(Number(dec)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function tagText(block, tag) {
+  const match = block.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i'));
+  if (!match) return '';
+  return decodeXml(match[1]).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function httpLink(value) {
+  if (!value || value.length > 500) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  return url.href;
+}
+
+export function parseUpatchFeed(xml) {
+  if (typeof xml !== 'string') throw bad('upatch feed is invalid', 502);
+  if (Buffer.byteLength(xml) > FEED_MAX_BYTES) throw bad('upatch feed is too large', 502);
+  const items = [];
+  const seen = new Set();
+  const re = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let match;
+  while ((match = re.exec(xml))) {
+    const block = match[1];
+    const rawTitle = tagText(block, 'title');
+    const link = httpLink(tagText(block, 'link'));
+    const date = tagText(block, 'pubDate').slice(0, 80);
+    const description = tagText(block, 'description');
+    const id = (rawTitle.match(CVE_RE) || (link || '').match(CVE_RE) || [''])[0];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    let title = rawTitle.startsWith(id) ? rawTitle.slice(id.length).replace(/^[:\s-]+/, '') : rawTitle;
+    if (!title) title = description;
+    items.push({
+      id,
+      title: title.slice(0, 180),
+      link,
+      date: date || null
+    });
+  }
+  if (!items.length) throw bad('upatch feed is invalid', 502);
+  return items;
+}
+
+async function readFeed(url, timeoutMs) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        accept: 'application/rss+xml, application/xml, text/xml',
+        'user-agent': 'shirudo-manager'
+      }
+    });
+  } catch {
+    throw bad('upatch feed is unavailable', 502);
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw bad('upatch feed is unavailable', 502);
+  }
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > FEED_MAX_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw bad('upatch feed is too large', 502);
+  }
+  if (!response.body) throw bad('upatch feed is unavailable', 502);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > FEED_MAX_BYTES) throw bad('upatch feed is too large', 502);
+      chunks.push(Buffer.from(value));
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    if (err.status) throw err;
+    throw bad('upatch feed is unavailable', 502);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export function createApp({ hosts: initialHosts, token, identity, sshBin, run = runRemote, usersFile, hostsFile, feedUrl = UPATCH_FEED_URL, feedTimeoutMs = FEED_TIMEOUT_MS, fetchUpatchFeed, fetchUpatch } = {}) {
   if (!token || token.length < 16) throw new Error('MANAGER_TOKEN must be at least 16 characters');
   const usersPath = usersFile || process.env.USERS_FILE || path.join(root, 'config', 'users.json');
   const hostsPath = hostsFile || process.env.HOSTS_FILE || path.join(root, 'config', 'hosts.json');
@@ -50,6 +290,41 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
   let hosts = initialHosts;
   const sessions = [];
   const secrets = [hosts.operator.keysDir];
+  let feedCache = null;
+  let feedPending = null;
+
+  async function pullFeedText() {
+    if (fetchUpatchFeed) {
+      let text;
+      try {
+        text = await fetchUpatchFeed();
+      } catch (err) {
+        if (err && err.status) throw err;
+        throw bad('upatch feed is unavailable', 502);
+      }
+      if (typeof text !== 'string') throw bad('upatch feed is invalid', 502);
+      if (Buffer.byteLength(text) > FEED_MAX_BYTES) throw bad('upatch feed is too large', 502);
+      return text;
+    }
+    return readFeed(feedUrl, feedTimeoutMs);
+  }
+
+  function cveList(refresh) {
+    if (!refresh && feedCache && Date.now() - feedCache.at < FEED_CACHE_MS) return Promise.resolve(feedCache.items);
+    if (!refresh && feedPending) return feedPending;
+    const job = (async () => {
+      const items = parseUpatchFeed(await pullFeedText());
+      feedCache = { at: Date.now(), items };
+      return items;
+    })();
+    if (!refresh) {
+      feedPending = job;
+      job.finally(() => {
+        if (feedPending === job) feedPending = null;
+      }).catch(() => {});
+    }
+    return job;
+  }
 
   function persist(next) {
     saveUsers(usersPath, next);
@@ -289,6 +564,55 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
     return updated;
   }
 
+  async function pullArtifact(url, maxBytes) {
+    if (!allowedArtifactUrl(url)) throw bad('upatch source is unavailable', 502);
+    if (fetchUpatch) {
+      let body;
+      try {
+        body = await fetchUpatch(url);
+      } catch (err) {
+        if (err && err.status) throw err;
+        throw bad('upatch source is unavailable', 502);
+      }
+      const buf = Buffer.isBuffer(body) ? body : (typeof body === 'string' ? Buffer.from(body) : null);
+      if (!buf) throw bad('upatch source is unavailable', 502);
+      if (buf.length > maxBytes) throw bad('upatch source is too large', 502);
+      return buf;
+    }
+    return readLimited(url, maxBytes, ARTIFACT_TIMEOUT_MS);
+  }
+
+  async function resolveCveArtifact(id) {
+    const page = (await pullArtifact(`https://upatch.dev/cve/${id}`, MAX_SOURCE)).toString('utf8');
+    const slug = registrySlug(page);
+    if (!slug) throw bad('this CVE has no fetchable upatch', 422);
+    const listing = (await pullArtifact(`https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/${slug}`, MAX_SOURCE)).toString('utf8');
+    const artifact = pickArtifact(slug, listing);
+    const bytes = await pullArtifact(artifact.url, artifact.kind === 'upatch' ? MAX_UPATCH : MAX_SOURCE);
+    if (!bytes.length) throw bad('this CVE has no fetchable upatch', 422);
+    return { kind: artifact.kind, bytes };
+  }
+
+  async function compileSource(target, name, source) {
+    if (!source.length) throw bad('source is empty');
+    if (source.includes(0)) throw bad('source contains NUL');
+    const btf = await remote(target, btfScript());
+    if (!btf.stdout.length) throw bad('target returned an empty BTF', 502);
+    if (btf.stdout.length > MAX_BTF) throw bad('target BTF is too large', 502);
+    const built = await remote(hosts.operator, sourceBuildScript({
+      bin: hosts.operator.shirudo,
+      name,
+      keysB64: Buffer.from(hosts.operator.keysDir).toString('base64'),
+      sourceLength: source.length,
+      btfLength: btf.stdout.length,
+      genVmlinuxH: hosts.operator.genVmlinuxH
+    }), Buffer.concat([source, btf.stdout]));
+    const parsed = parseBuildResult(built.stdout);
+    if (!parsed.upatch.length) throw bad('operator returned an empty upatch', 502);
+    if (parsed.upatch.length > MAX_UPATCH) throw bad('signed upatch is too large', 413);
+    return parsed;
+  }
+
   return async function handle(req, res) {
     try {
       const url = new URL(req.url, 'http://manager.local');
@@ -327,6 +651,11 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
       }
       if (req.method === 'GET' && url.pathname === '/api/hosts') {
         json(res, 200, { targets: hosts.targets.map((target) => ({ name: target.name, host: target.host })) });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/upatch-cves') {
+        const items = await cveList(url.searchParams.get('refresh') === '1');
+        json(res, 200, { source: feedUrl, items });
         return;
       }
       if (url.pathname === '/api/settings' && (req.method === 'GET' || req.method === 'PUT' || req.method === 'PATCH')) {
@@ -381,23 +710,42 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
         if (!source.length) throw bad('source is empty');
         if (source.includes(0)) throw bad('source contains NUL');
         const name = resolveBuildName(url.searchParams.get('name'));
-        const btf = await remote(target, btfScript());
-        if (!btf.stdout.length) throw bad('target returned an empty BTF', 502);
-        if (btf.stdout.length > MAX_BTF) throw bad('target BTF is too large', 502);
-        const built = await remote(hosts.operator, sourceBuildScript({
-          bin: hosts.operator.shirudo,
-          name,
-          keysB64: Buffer.from(hosts.operator.keysDir).toString('base64'),
-          sourceLength: source.length,
-          btfLength: btf.stdout.length
-        }), Buffer.concat([source, btf.stdout]));
-        const parsed = parseBuildResult(built.stdout);
-        if (!parsed.upatch.length) throw bad('operator returned an empty upatch', 502);
-        if (parsed.upatch.length > MAX_UPATCH) throw bad('signed upatch is too large', 413);
+        const parsed = await compileSource(target, name, source);
         json(res, 200, {
           info: parsed.info,
           upatchBase64: parsed.upatch.toString('base64')
         });
+        return;
+      }
+      const cveLoadMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/cve-load$/);
+      if (req.method === 'POST' && cveLoadMatch) {
+        if (!allowed(actor, ['operator', 'admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
+        const target = targetByName(hosts, cveLoadMatch[1]);
+        let body;
+        try {
+          body = await readJson(req);
+        } catch (err) {
+          if (err.status) throw err;
+          throw bad('json body is invalid');
+        }
+        if (typeof body.id !== 'string' || !CVE_ID_RE.test(body.id)) throw bad('cve id is invalid');
+        const name = resolveBuildName(body.id);
+        const artifact = await resolveCveArtifact(body.id);
+        let loaded;
+        let message;
+        if (artifact.kind === 'source') {
+          const parsed = await compileSource(target, name, artifact.bytes);
+          loaded = await remote(target, loadScript(target.shirudo), parsed.upatch);
+          message = `Built and loaded ${name} on ${target.name}.`;
+        } else {
+          loaded = await remote(target, loadScript(target.shirudo), artifact.bytes);
+          message = `Loaded ${name} on ${target.name}.`;
+        }
+        const report = redact([loaded.stdout.toString('utf8'), loaded.stderr].filter(Boolean).join('\n'), secrets);
+        json(res, 200, { message, report });
         return;
       }
       const unloadMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/unload$/);
