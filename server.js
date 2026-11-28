@@ -81,6 +81,18 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
     });
   }
 
+  function counterMap(block) {
+    const counters = block?.counters;
+    if (!counters || typeof counters !== 'object') return {};
+    const out = {};
+    for (const [key, value] of Object.entries(counters)) {
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key)) continue;
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      out[key] = value;
+    }
+    return out;
+  }
+
   function parseJsonOutput(stdout) {
     const text = stdout.toString('utf8').trim();
     return JSON.parse(text);
@@ -99,6 +111,7 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote }) {
       status: status.status ?? null,
       conditions: Array.isArray(status.conditions) ? status.conditions : [],
       tamperTotal: status.tamper_attempts?.total ?? null,
+      tamperCounters: counterMap(status.tamper_attempts),
       upatches: Array.isArray(list.upatches) ? list.upatches : [],
       unloadable: loadedUpatches(list)
     };

@@ -13,18 +13,18 @@
     <span></span><span></span><span></span><span></span>
   </div>
   <header>
-    <p class="mark"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Shirudo</p>
+    <p class="mark"><span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4 2.8 6.6 7 8 4.2-1.4 7-4 7-8V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>Shirudo</p>
     <p class="mark-side">Host manager</p>
   </header>
   <div class="page">
-    <section id="login">
-      <p class="kicker">(Access)</p>
+    <section id="login" class="panel">
+      <p class="kicker">Access</p>
       <h1>Open the board</h1>
       <p class="lede">Status from the target. Load takes a signed upatch. Unload is signed on the operator, then applied on the target.</p>
       <label for="token">Manager token</label>
       <div class="row">
         <input id="token" type="password" autocomplete="current-password" placeholder="Token">
-        <button id="unlock" type="button">Open</button>
+        <button id="unlock" class="primary" type="button">Open</button>
       </div>
       <p id="login-error" class="error" hidden></p>
     </section>

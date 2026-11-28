@@ -16,7 +16,7 @@ if (text.includes('status --json')) {
   process.stdout.write(JSON.stringify({
     status: 'ok',
     conditions: [{ type: 'LsmAttached', status: 'OK', detail: 'pinned' }],
-    tamper_attempts: { total: 2 }
+    tamper_attempts: { total: 2, counters: { LoadNotLoader: 2, MapCreate: 0 } }
   }));
 } else if (text.includes('upatch list --json')) {
   process.stdout.write(JSON.stringify({
