@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './server.js';
-import { loadHosts, redact, remoteCommand, unloadBuildScript } from './lib.js';
+import { runRemote } from './ssh.js';
+import { btfScript, loadHosts, redact, remoteCommand, resolveBuildName, sourceBuildScript, unloadBuildScript } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const keysDir = '/srv/operator/bpf-keys';
@@ -48,6 +49,34 @@ test('unload script carries the payload hash and not the keys directory', () => 
   assert.match(script, new RegExp(sha));
   const command = remoteCommand(script);
   assert.equal(command.includes(keysDir), false);
+});
+
+test('build name defaults from a .bpf.c stem and the script hides the keys directory', () => {
+  assert.equal(resolveBuildName('block-8080'), 'block-8080');
+  assert.equal(resolveBuildName('block-8080.bpf.c'), 'block-8080');
+  assert.throws(() => resolveBuildName(''), /upatch name is required/);
+  assert.throws(() => resolveBuildName(null), /upatch name is required/);
+  assert.throws(() => resolveBuildName('.bpf.c'), /upatch name is required/);
+  assert.throws(() => resolveBuildName('bad name'), /upatch name is invalid/);
+  const script = sourceBuildScript({
+    bin: '/usr/bin/shirudo',
+    name: 'block-8080',
+    keysB64: Buffer.from(keysDir).toString('base64'),
+    sourceLength: 12,
+    btfLength: 34
+  });
+  assert.equal(script.includes(keysDir), false);
+  assert.equal(script.includes('bpftool'), false);
+  assert.match(script, /gen-vmlinux-h/);
+  assert.match(script, /umask 077/);
+  assert.match(script, /mktemp -d/);
+  assert.match(script, /upatch info --json/);
+  assert.match(script, /--keys-dir "\$keys"/);
+  const command = remoteCommand(script);
+  assert.equal(command.includes(keysDir), false);
+  const btf = btfScript();
+  assert.match(btf, /cat \/sys\/kernel\/btf\/vmlinux/);
+  assert.equal(btf.includes('bpftool'), false);
 });
 
 test('refuses a short manager token before writing users', () => {
@@ -331,6 +360,113 @@ test('login failure, viewer load, admin users, and last admin', async () => {
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('build is operator-only and a fake ssh returns info and base64', async () => {
+  const log = path.join(os.tmpdir(), `shirudo-build-${process.pid}.log`);
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-build.json`);
+  const wrapper = path.join(os.tmpdir(), `shirudo-ssh-build-${process.pid}.sh`);
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(here, 'tests', 'fake-ssh.js'))} "$@"\n`, { mode: 0o755 });
+  const previousLog = process.env.SHIRUDO_FAKE_LOG;
+  const previousKeys = process.env.SHIRUDO_FAKE_KEYS;
+  process.env.SHIRUDO_FAKE_LOG = log;
+  process.env.SHIRUDO_FAKE_KEYS = keysDir;
+  const server = await listen(createApp({
+    hosts: hosts(),
+    token: 'test-token-value-1',
+    identity: wrapper,
+    sshBin: wrapper,
+    usersFile,
+    run: (options) => runRemote({ ...options, sshBin: wrapper })
+  }));
+  const source = 'int BPF_PROG(demo) { return 0; }\n/* SHIRUDO_SRC_MARKER */\n';
+  try {
+    const session = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    assert.equal(session.status, 200);
+    const token = session.body.token;
+    const created = await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    assert.equal(created.status, 200);
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    assert.equal(viewerLogin.status, 200);
+    const forbidden = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+      token: viewerLogin.body.token,
+      contentType: 'text/plain',
+      body: source
+    });
+    assert.equal(forbidden.status, 403);
+    assert.deepEqual(forbidden.body, { error: 'forbidden' });
+
+    const empty = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+      token,
+      contentType: 'text/plain',
+      body: ''
+    });
+    assert.equal(empty.status, 400);
+    const nul = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+      token,
+      contentType: 'text/plain',
+      body: Buffer.from('int x;\0', 'utf8')
+    });
+    assert.equal(nul.status, 400);
+    assert.equal(nul.body.error, 'source contains NUL');
+    const missing = await call(server, 'POST', '/api/hosts/kore/build', {
+      token,
+      contentType: 'text/plain',
+      body: source
+    });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.error, 'upatch name is required');
+
+    const built = await call(server, 'POST', '/api/hosts/kore/build?name=demo', {
+      token,
+      contentType: 'text/plain',
+      body: source
+    });
+    assert.equal(built.status, 200, JSON.stringify(built.body));
+    assert.deepEqual(Object.keys(built.body).sort(), ['info', 'upatchBase64']);
+    assert.equal(built.body.info.name, 'demo');
+    assert.equal(built.body.info.payload_sha256, 'cd'.repeat(32));
+    assert.equal(Buffer.from(built.body.upatchBase64, 'base64').equals(Buffer.from('signed-build-bytes')), true);
+    assert.equal(JSON.stringify(built.body).includes(keysDir), false);
+
+    const entries = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const decoded = entries.map((entry) => {
+      const match = entry.remote.match(/printf %s ([A-Za-z0-9+/=]+) \| base64 -d/);
+      const script = match ? Buffer.from(match[1], 'base64').toString('utf8') : entry.remote;
+      return { ...entry, script };
+    });
+    assert.equal(decoded.some((entry) => entry.script.includes('upatch load')), false);
+    const builds = decoded.filter((entry) => entry.script.includes('gen-vmlinux-h'));
+    assert.equal(builds.length, 1);
+    assert.equal(builds[0].script.includes(keysDir), false);
+    assert.equal(builds[0].remote.includes(keysDir), false);
+    assert.equal(builds[0].remote.includes('SHIRUDO_SRC_MARKER'), false);
+    assert.equal(builds[0].script.includes('SHIRUDO_SRC_MARKER'), false);
+    assert.equal(builds[0].bytes, Buffer.byteLength(source) + Buffer.byteLength('fake-btf'));
+    const btfs = decoded.filter((entry) => entry.script.includes('/sys/kernel/btf/vmlinux'));
+    assert.equal(btfs.length, 1);
+    assert.equal(btfs[0].script.includes('bpftool'), false);
+  } finally {
+    server.close();
+    if (previousLog === undefined) delete process.env.SHIRUDO_FAKE_LOG;
+    else process.env.SHIRUDO_FAKE_LOG = previousLog;
+    if (previousKeys === undefined) delete process.env.SHIRUDO_FAKE_KEYS;
+    else process.env.SHIRUDO_FAKE_KEYS = previousKeys;
+    fs.rmSync(wrapper, { force: true });
+    fs.rmSync(log, { force: true });
+    fs.rmSync(usersFile, { force: true });
   }
 });
 

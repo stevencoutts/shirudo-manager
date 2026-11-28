@@ -94,6 +94,53 @@ export function unloadBuildScript({ bin, name, sha, keysB64 }) {
   ]);
 }
 
+export function resolveBuildName(queryName) {
+  if (queryName == null || queryName === '') throw bad('upatch name is required');
+  const stem = queryName.endsWith('.bpf.c') ? queryName.slice(0, -6) : queryName;
+  if (!stem) throw bad('upatch name is required');
+  return check(stem, NAME_RE, 'upatch name is invalid');
+}
+
+function byteLength(value, message) {
+  if (!Number.isSafeInteger(value) || value < 1) throw bad(message);
+  return String(value);
+}
+
+export function btfScript() {
+  return lines([
+    'set -euo pipefail',
+    'exec cat /sys/kernel/btf/vmlinux'
+  ]);
+}
+
+export function sourceBuildScript({ bin, name, keysB64, sourceLength, btfLength }) {
+  check(name, NAME_RE, 'upatch name is invalid');
+  check(keysB64, /^[A-Za-z0-9+/]+=*$/, 'keys encoding is invalid');
+  const srcN = byteLength(sourceLength, 'source length is invalid');
+  const btfN = byteLength(btfLength, 'BTF length is invalid');
+  const gen = '/home/stevec/src/shirudo/tools/gen-vmlinux-h/gen-vmlinux-h';
+  return lines([
+    'set -euo pipefail',
+    'ulimit -l unlimited',
+    'umask 077',
+    'dir=$(mktemp -d /tmp/shirudo-mgr.XXXXXX)',
+    'trap \'rm -rf "$dir"\' EXIT',
+    `dd iflag=fullblock bs=${srcN} count=1 of="$dir/${name}.bpf.c" status=none`,
+    `dd iflag=fullblock bs=${btfN} count=1 of="$dir/vmlinux.btf" status=none`,
+    `keys=$(printf %s ${keysB64} | base64 -d)`,
+    `${gen} "$dir/vmlinux.btf" > "$dir/vmlinux.h"`,
+    'test -s "$dir/vmlinux.h"',
+    `PATH=/usr/lib/llvm-23/bin:/usr/sbin:$PATH ${bin} build "$dir/${name}.bpf.c" --keys-dir "$keys" --vmlinux "$dir/vmlinux.h" -o "$dir/${name}.upatch" >/dev/null`,
+    `${bin} upatch info --json "$dir/${name}.upatch" > "$dir/info.json"`,
+    'test -s "$dir/info.json"',
+    `test -s "$dir/${name}.upatch"`,
+    'info_len=$(wc -c < "$dir/info.json" | tr -d \'[:space:]\')',
+    'printf \'%s\\n\' "$info_len"',
+    'cat "$dir/info.json"',
+    `cat "$dir/${name}.upatch"`
+  ]);
+}
+
 export function unloadApplyScript(bin) {
   return lines([
     'set -euo pipefail',

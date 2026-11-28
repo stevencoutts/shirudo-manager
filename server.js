@@ -26,6 +26,9 @@ import {
   loadScript,
   unloadBuildScript,
   unloadApplyScript,
+  btfScript,
+  sourceBuildScript,
+  resolveBuildName,
   loadedUpatches,
   redact
 } from './lib.js';
@@ -34,6 +37,8 @@ import { runRemote } from './ssh.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(root, 'public');
 const MAX_UPATCH = 5 * 1024 * 1024;
+const MAX_SOURCE = 256 * 1024;
+const MAX_BTF = 16 * 1024 * 1024;
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
 export function createApp({ hosts, token, identity, sshBin, run = runRemote, usersFile } = {}) {
@@ -179,6 +184,34 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote, use
     return JSON.parse(text);
   }
 
+  function isTextPlain(req) {
+    const header = req.headers['content-type'];
+    if (typeof header !== 'string') return false;
+    return header.split(';')[0].trim().toLowerCase() === 'text/plain';
+  }
+
+  function parseBuildResult(stdout) {
+    const nl = stdout.indexOf(0x0a);
+    if (nl < 1) throw bad('operator build output is invalid', 502);
+    const header = stdout.slice(0, nl).toString('utf8').trim();
+    if (!/^[0-9]+$/.test(header)) throw bad('operator build output is invalid', 502);
+    const infoLen = Number(header);
+    const start = nl + 1;
+    if (!Number.isSafeInteger(infoLen) || infoLen < 2 || start + infoLen > stdout.length) {
+      throw bad('operator build output is invalid', 502);
+    }
+    let info;
+    try {
+      info = JSON.parse(redact(stdout.slice(start, start + infoLen).toString('utf8'), secrets));
+    } catch {
+      throw bad('operator build info is invalid', 502);
+    }
+    if (!info || typeof info !== 'object' || Array.isArray(info)) {
+      throw bad('operator build info is invalid', 502);
+    }
+    return { info, upatch: stdout.slice(start + infoLen) };
+  }
+
   async function stateOf(target) {
     const [statusRes, listRes] = await Promise.all([
       remote(target, statusScript(target.shirudo)),
@@ -309,6 +342,37 @@ export function createApp({ hosts, token, identity, sshBin, run = runRemote, use
         if (!file.length) throw bad('choose a signed upatch');
         const result = await remote(target, loadScript(target.shirudo), file);
         json(res, 200, { report: result.stdout.toString('utf8'), stderr: result.stderr });
+        return;
+      }
+      const buildMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/build$/);
+      if (req.method === 'POST' && buildMatch) {
+        if (!allowed(actor, ['operator', 'admin'])) {
+          json(res, 403, { error: 'forbidden' });
+          return;
+        }
+        if (!isTextPlain(req)) throw bad('content-type must be text/plain');
+        const target = targetByName(hosts, buildMatch[1]);
+        const source = await readBody(req, MAX_SOURCE);
+        if (!source.length) throw bad('source is empty');
+        if (source.includes(0)) throw bad('source contains NUL');
+        const name = resolveBuildName(url.searchParams.get('name'));
+        const btf = await remote(target, btfScript());
+        if (!btf.stdout.length) throw bad('target returned an empty BTF', 502);
+        if (btf.stdout.length > MAX_BTF) throw bad('target BTF is too large', 502);
+        const built = await remote(hosts.operator, sourceBuildScript({
+          bin: hosts.operator.shirudo,
+          name,
+          keysB64: Buffer.from(hosts.operator.keysDir).toString('base64'),
+          sourceLength: source.length,
+          btfLength: btf.stdout.length
+        }), Buffer.concat([source, btf.stdout]));
+        const parsed = parseBuildResult(built.stdout);
+        if (!parsed.upatch.length) throw bad('operator returned an empty upatch', 502);
+        if (parsed.upatch.length > MAX_UPATCH) throw bad('signed upatch is too large', 413);
+        json(res, 200, {
+          info: parsed.info,
+          upatchBase64: parsed.upatch.toString('base64')
+        });
         return;
       }
       const unloadMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/unload$/);

@@ -39,6 +39,32 @@ if (text.includes('status --json')) {
 } else if (text.includes('upatch load')) {
   if (!input.length) process.exit(4);
   process.stdout.write(`{"category":"loaded","bytes":${input.length}}\n`);
+} else if (text.includes('/sys/kernel/btf/vmlinux')) {
+  if (text.includes('bpftool')) process.exit(5);
+  process.stdout.write(Buffer.from('fake-btf'));
+} else if (text.includes('gen-vmlinux-h')) {
+  const banned = process.env.SHIRUDO_FAKE_KEYS;
+  if (banned && text.includes(banned)) {
+    process.stderr.write('keys leaked\n');
+    process.exit(8);
+  }
+  if (text.includes('bpftool')) process.exit(5);
+  const counts = [...text.matchAll(/bs=(\d+) count=1/g)].map((match) => Number(match[1]));
+  if (counts.length !== 2 || input.length !== counts[0] + counts[1]) process.exit(6);
+  const named = text.match(/\/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.bpf\.c/);
+  if (!named) process.exit(7);
+  const info = JSON.stringify({
+    schema: 1,
+    name: named[1],
+    type: 'load',
+    payload_type: 'bpf',
+    payload_sha256: 'cd'.repeat(32)
+  });
+  process.stdout.write(Buffer.concat([
+    Buffer.from(`${Buffer.byteLength(info)}\n`),
+    Buffer.from(info),
+    Buffer.from('signed-build-bytes')
+  ]));
 } else {
   process.stderr.write('unexpected command\n');
   process.exit(9);

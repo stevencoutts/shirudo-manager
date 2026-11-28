@@ -2,6 +2,8 @@
 
 A small Docker web app for the lab. It reads `shirudo status` and `upatch list` from each target, loads a signed `.upatch` you already have, and unloads by asking the operator to sign the directive. The signing keys stay on the operator. This app never stores them, and a host config that contains their directory is gitignored.
 
+The board can submit a `.bpf.c`. The manager reads that target's kernel BTF, and the operator compiles and signs the upatch. The keys never leave the operator. A build does not load the result; an operator loads those bytes afterwards. `keysDir` is the key directory on the operator.
+
 The board has been used to load block-8080 onto kore. Unload needs the real BPF key directory on the operator, the `keysDir` path. The example `keysDir` is still a placeholder.
 
 ## Run
@@ -21,7 +23,7 @@ docker compose up --build
 
 Open http://127.0.0.1:8090 and sign in as `admin`. The initial password is the `MANAGER_TOKEN` you set above. That value is only the first admin password; it is not a shared board token. Accounts are stored in `config/users.json`, which is gitignored.
 
-A viewer can read host status. An operator can also load and unload upatches. An admin can do that and manage users. The last enabled admin cannot be removed, disabled, or given another role. A new password has to be at least 12 characters.
+A viewer can read host status. An operator can also build, load, and unload upatches. An admin can do that and manage users. The last enabled admin cannot be removed, disabled, or given another role. A new password has to be at least 12 characters.
 
 The operator account needs `memlock` unlimited, which the lab operator already has. Target commands use the runtime binary, `/run/shirudo/runtime/usr/bin/shirudo`.
 
@@ -39,7 +41,7 @@ That process listens on port 8080.
 
 ## Board
 
-Host cards open folded. A shield chip shows each loaded upatch. Opening the card marks that chip hidden, but the header keeps it on screen. Tamper this boot opens the nonzero counters. Conditions, upatches, and load fold, and those sections start open.
+Host cards open folded. A shield chip shows each loaded upatch. Opening the card marks that chip hidden, but the header keeps it on screen. Tamper this boot opens the nonzero counters. Conditions, upatches, build, and load fold, and those sections start open. Viewers do not see build or load.
 
 ## Screenshots
 

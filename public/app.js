@@ -171,6 +171,7 @@ const ICONS = {
   radio: '<path d="M5 12a7 7 0 0 1 14 0"/><path d="M8 12a4 4 0 0 1 8 0"/><circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/>',
   activity: '<path d="M3 12h4l2.5-6 4 12L16 12h5"/>',
   upload: '<path d="M12 16V5M8 9l4-4 4 4"/><path d="M5 19h14"/>',
+  code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13 6l-2 12"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.2-5.5"/><path d="M20 4v5h-5"/>',
   unload: '<path d="M9 6H5v12h4"/><path d="M10 12h9M15 8l4 4-4 4"/>',
   file: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>'
@@ -454,6 +455,7 @@ async function renderHost(card, name) {
   body.append(upatches.button, upatches.body);
 
   if (canOperate()) {
+    appendBuild(card, name, body);
     const loadFold = fold('Load');
     const actions = document.createElement('div');
     actions.className = 'actions row';
@@ -479,6 +481,137 @@ async function renderHost(card, name) {
   const output = document.createElement('pre');
   output.hidden = true;
   body.append(output);
+}
+
+function safeStem(filename) {
+  const base = String(filename || '').split(/[/\\]/).pop();
+  const stem = base.endsWith('.bpf.c') ? base.slice(0, -6) : base;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(stem)) return '';
+  return stem;
+}
+
+function bytesFromBase64(value) {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function appendBuild(card, hostName, parent) {
+  const buildFold = fold('Build');
+  const sourceLabel = document.createElement('label');
+  sourceLabel.textContent = 'Source';
+  sourceLabel.htmlFor = `build-source-${hostName}`;
+  const source = document.createElement('textarea');
+  source.id = `build-source-${hostName}`;
+  source.rows = 10;
+  source.spellcheck = false;
+  source.placeholder = '.bpf.c';
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = '.c,text/plain';
+  const nameLabel = document.createElement('label');
+  nameLabel.textContent = 'Name';
+  nameLabel.htmlFor = `build-name-${hostName}`;
+  const nameInput = document.createElement('input');
+  nameInput.id = `build-name-${hostName}`;
+  nameInput.type = 'text';
+  nameInput.autocomplete = 'off';
+  nameInput.spellcheck = false;
+  nameInput.placeholder = 'upatch name';
+  const build = buttonWithIcon('Build', 'code', 'primary');
+  const result = document.createElement('div');
+  result.className = 'build-result';
+  result.hidden = true;
+  file.addEventListener('change', async () => {
+    const chosen = file.files && file.files[0];
+    if (!chosen) return;
+    if (chosen.size > 256 * 1024) {
+      showOutput(card, 'Source is too large.');
+      file.value = '';
+      return;
+    }
+    source.value = await chosen.text();
+    if (!nameInput.value.trim()) {
+      const stem = safeStem(chosen.name);
+      if (stem) nameInput.value = stem;
+    }
+  });
+  build.addEventListener('click', () => buildUpatch(card, hostName, source, nameInput, build, result));
+  const row = document.createElement('div');
+  row.className = 'actions row';
+  row.append(build);
+  buildFold.body.append(sourceLabel, source, file, nameLabel, nameInput, row, result);
+  parent.append(buildFold.button, buildFold.body);
+}
+
+async function buildUpatch(card, hostName, source, nameInput, button, resultBox) {
+  const text = source.value;
+  const output = card.querySelector('pre');
+  if (!text) {
+    output.hidden = false;
+    output.textContent = 'Paste or choose a .bpf.c first.';
+    return;
+  }
+  const upatchName = nameInput.value.trim();
+  if (!upatchName) {
+    output.hidden = false;
+    output.textContent = 'Enter an upatch name.';
+    return;
+  }
+  button.disabled = true;
+  resultBox.hidden = true;
+  resultBox.replaceChildren();
+  try {
+    const payload = await api(`/api/hosts/${encodeURIComponent(hostName)}/build?name=${encodeURIComponent(upatchName)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: text
+    });
+    output.hidden = true;
+    output.textContent = '';
+    showBuilt(card, hostName, resultBox, payload);
+  } catch (err) {
+    output.hidden = false;
+    output.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function showBuilt(card, hostName, resultBox, payload) {
+  const info = payload.info || {};
+  resultBox.hidden = false;
+  resultBox.replaceChildren();
+  const name = document.createElement('strong');
+  name.textContent = info.name || '';
+  const sha = document.createElement('p');
+  const digest = document.createElement('span');
+  digest.className = 'sha';
+  digest.textContent = info.payload_sha256 || '';
+  sha.append(digest);
+  const bytes = bytesFromBase64(payload.upatchBase64);
+  const load = buttonWithIcon('Load this upatch', 'upload', 'primary');
+  load.addEventListener('click', () => loadBuilt(card, hostName, bytes, load));
+  resultBox.append(name, sha, load);
+}
+
+async function loadBuilt(card, hostName, bytes, button) {
+  const output = card.querySelector('pre');
+  button.disabled = true;
+  try {
+    const result = await api(`/api/hosts/${encodeURIComponent(hostName)}/load`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: bytes
+    });
+    await renderHost(card, hostName);
+    showOutput(card, [result.report, result.stderr].filter(Boolean).join('\n'));
+  } catch (err) {
+    output.hidden = false;
+    output.textContent = err.message;
+    button.disabled = false;
+  }
 }
 
 async function loadUpatch(card, name, fileInput, button) {
