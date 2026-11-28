@@ -4,7 +4,7 @@ A small Docker web app for the lab. It reads `shirudo status` and `upatch list` 
 
 The board can submit a `.bpf.c`. The manager reads that target's kernel BTF, and the operator compiles and signs the upatch. The keys never leave the operator. A build does not load the result; an operator loads those bytes afterwards. `keysDir` is the key directory on the operator.
 
-edge is the example target. Loaded upatches show as green shield chips. Unload needs the BPF key directory on the operator, the `keysDir` path. The example `keysDir` is a placeholder.
+edge is the example target. A collapsed host shows one green shield chip with the number of active upatches. Unload needs the BPF key directory on the operator, the `keysDir` path. The example `keysDir` is a placeholder.
 
 ## Run
 
@@ -43,7 +43,7 @@ That process listens on port 8080.
 
 The header is a shield and Shirudo Manager. Signed in, it shows Hosts, and an admin also sees Users and Settings. The session and Sign out are on the right.
 
-Host cards start collapsed. A loaded upatch is a green shield chip, and the verdict is a green ok chip. Opening the card shows stats, conditions, upatches, Build, and Load, and the chips stay on the header. Build is one editor: a filename bar, the source, a name field, and a green Build button. A build does not load the result. Refresh, Choose file, and Unload stay outlined. Build, Load upatch, Login, and Save are green `#9dface` with dark text.
+Host cards start collapsed. The collapsed card shows one green shield chip with the number of active upatches, not a chip per name, and the verdict is a green ok chip. Opening the card hides that count and lists each upatch with Unload, plus stats, conditions, Build, and Load. Build and Load start closed. Build is one editor: a filename bar, the source, a name field, and a green Build button. A build does not load the result. Refresh, Choose file, and Unload stay outlined. Build, Load upatch, Login, and Save are green `#9dface` with dark text.
 
 Settings, for an admin, edits the operator and the host list. Viewers do not see build or load.
 
@@ -55,11 +55,11 @@ Login. Username and password are empty, and the Login button is green.
 
 ![Login](docs/screenshots/login.png)
 
-edge collapsed, with green shield chips for Block-9.9.9.9, block-8080, and sample-block, and an ok verdict.
+edge collapsed, with one green shield chip for the number of active upatches, an ok verdict, and the CVE fold closed.
 
 ![edge collapsed](docs/screenshots/edge-collapsed.png)
 
-edge open: stats, conditions, and the loaded upatches. Build and Load start closed.
+edge open. The count is hidden, each loaded upatch is listed with Unload, and Build and Load start closed.
 
 ![edge open](docs/screenshots/edge-expanded.png)
 

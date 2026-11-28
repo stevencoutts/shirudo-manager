@@ -305,6 +305,7 @@ button.host-toggle {
   justify-content: flex-end;
   min-width: 8rem;
 }
+.host-loaded[hidden] { display: none; }
 .upatch-chip {
   display: inline-flex;
   align-items: center;

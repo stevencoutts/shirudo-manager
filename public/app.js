@@ -572,12 +572,14 @@ async function renderHost(card, name) {
   titleBlock.append(chev, glyph('server'), titleWrap);
   const loadedRow = document.createElement('div');
   loadedRow.className = 'host-loaded';
-  const loadedUpaches = (state.upatches || []).filter((upatch) => upatch.loaded === true);
-  for (const upatch of loadedUpaches) {
+  const loadedCount = (state.upatches || []).filter((upatch) => upatch.loaded === true).length;
+  if (loadedCount) {
     const chip = document.createElement('span');
-    chip.className = upatch.loaded === true ? 'upatch-chip loaded' : 'upatch-chip';
+    chip.className = 'upatch-chip loaded';
+    chip.setAttribute('role', 'img');
+    chip.setAttribute('aria-label', `${loadedCount} active upatch${loadedCount === 1 ? '' : 'es'}`);
     const label = document.createElement('span');
-    label.textContent = upatch.name || '';
+    label.textContent = String(loadedCount);
     chip.append(svg('shield'), label);
     loadedRow.append(chip);
   }
@@ -587,7 +589,7 @@ async function renderHost(card, name) {
   verdict.className = `verdict ${verdictTone}`;
   verdict.append(svg(verdictTone === 'ok' ? 'check' : 'alert'), document.createTextNode(state.status || 'no verdict'));
   head.append(titleBlock);
-  if (loadedUpaches.length) head.append(loadedRow);
+  if (loadedCount) head.append(loadedRow);
   head.append(verdict);
   const body = document.createElement('div');
   body.className = 'host-body';
