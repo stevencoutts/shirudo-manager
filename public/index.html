@@ -14,37 +14,34 @@
     <span></span><span></span><span></span><span></span>
   </div>
   <header>
-    <p class="mark"><span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4 2.8 6.6 7 8 4.2-1.4 7-4 7-8V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>Shirudo</p>
+    <p class="mark"><span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4 2.8 6.6 7 8 4.2-1.4 7-4 7-8V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>Shirudo Manager</p>
     <nav id="view-menu" class="view-menu" aria-label="Board" hidden>
       <button type="button" class="view-item" data-view="hosts">Hosts</button>
       <button type="button" class="view-item" data-view="users" hidden>Users</button>
     </nav>
     <div class="header-end">
-      <p class="mark-side" id="mark-side">Host manager</p>
       <div id="session" class="row session-line" hidden></div>
     </div>
   </header>
   <div class="page">
     <section id="login" class="panel">
-      <p class="kicker">Access</p>
-      <h1>Open the board</h1>
-      <p class="lede">Status from the target. Load takes a signed upatch. Unload is signed on the operator, then applied on the target.</p>
+      <h1>Login</h1>
       <label for="username">Username</label>
       <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username">
       <label for="password">Password</label>
       <div class="row">
         <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Password">
-        <button id="unlock" class="primary" type="button">Open</button>
+        <button id="unlock" class="primary" type="button">Login</button>
       </div>
       <p id="login-error" class="error" hidden></p>
     </section>
     <main id="board" hidden></main>
   </div>
   <footer class="site-footer">
-    <a class="footer-logo" href="https://stevec.couttsnet.com" target="_blank" rel="noopener noreferrer" aria-label="Couttsnet">
+    <a class="footer-logo" href="https://stevec.couttsnet.com" target="_blank" rel="noopener noreferrer" aria-label="Steven Coutts">
       <img src="/couttsnet-logo.png" alt="" width="420" height="160">
     </a>
-    <span class="footer-name">Couttsnet</span>
+    <a class="footer-name" href="https://stevec.couttsnet.com" target="_blank" rel="noopener noreferrer">Steven Coutts</a>
     <a href="https://github.com/stevencoutts/shirudo-manager" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a href="/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
   </footer>

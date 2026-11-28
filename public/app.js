@@ -6,7 +6,6 @@ const loginError = document.querySelector('#login-error');
 const board = document.querySelector('#board');
 const viewMenu = document.querySelector('#view-menu');
 const sessionSlot = document.querySelector('#session');
-const markSide = document.querySelector('#mark-side');
 let sessionRole = '';
 let quietUnauthorized = false;
 
@@ -47,7 +46,6 @@ function clearHeader() {
   for (const button of viewMenu.querySelectorAll('[data-view]')) button.removeAttribute('aria-current');
   sessionSlot.hidden = true;
   sessionSlot.replaceChildren();
-  markSide.hidden = false;
 }
 
 function showView(name) {
@@ -68,7 +66,6 @@ function mountSession(me) {
   document.body.classList.add('signed-in');
   viewMenu.hidden = false;
   viewMenu.querySelector('[data-view="users"]').hidden = me.role !== 'admin';
-  markSide.hidden = true;
   sessionSlot.hidden = false;
   sessionSlot.replaceChildren();
   const who = document.createElement('p');

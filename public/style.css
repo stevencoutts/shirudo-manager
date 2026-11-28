@@ -53,9 +53,8 @@ header {
   backdrop-filter: blur(8px);
 }
 .header-end { margin-left: auto; display: flex; align-items: center; min-width: 0; }
-.mark, .mark-side { margin: 0; display: flex; align-items: center; gap: 10px; }
-.mark-side { color: var(--note); font-size: 15px; }
-.mark-side[hidden], #session[hidden] { display: none; }
+.mark { margin: 0; display: flex; align-items: center; gap: 10px; }
+#session[hidden] { display: none; }
 .view-menu:not([hidden]) { display: flex; align-items: center; gap: 22px; }
 button.view-item {
   border: 0;
@@ -383,7 +382,7 @@ pre {
 .site-footer a:hover { color: var(--white); }
 .footer-logo { display: inline-flex; line-height: 0; }
 .footer-logo img { display: block; height: 28px; width: auto; }
-.footer-name { color: var(--white); }
+.site-footer .footer-name { color: var(--white); }
 @media (max-width: 800px) {
   :root { --pad: 20px; }
   .page { width: min(1120px, calc(100% - 32px)); padding-top: 96px; }
