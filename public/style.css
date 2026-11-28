@@ -1,0 +1,63 @@
+:root {
+  color-scheme: dark;
+  --bg: #10141c;
+  --card: #1b2330;
+  --line: #2e3b4f;
+  --text: #e7eef8;
+  --muted: #9aabC0;
+  --teal: #3ddecb;
+  --amber: #e2b15a;
+  --bad: #ff8d8d;
+  --ok: #7dffa8;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 16px/1.45 ui-sans-serif, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+header, main, #login { width: min(960px, calc(100% - 32px)); margin: 0 auto; }
+header { padding: 32px 0 8px; }
+.eyebrow { margin: 0; color: var(--teal); letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; }
+h1 { margin: 6px 0; font-size: 36px; }
+.lede, .muted { color: var(--muted); }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 16px 0;
+}
+label { display: block; margin-bottom: 8px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, button { font: inherit; }
+input[type="password"], input[type="file"] { background: #0e141d; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+button {
+  background: var(--teal);
+  color: #08211e;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+button.warn { background: var(--amber); }
+.host-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.verdict { font-weight: 700; }
+.verdict.ok { color: var(--ok); }
+.verdict.bad { color: var(--bad); }
+.verdict.warn { color: var(--amber); }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+.error { color: var(--bad); }
+pre {
+  white-space: pre-wrap;
+  background: #0e141d;
+  padding: 10px;
+  border-radius: 8px;
+  overflow: auto;
+}
+.actions { margin-top: 12px; }

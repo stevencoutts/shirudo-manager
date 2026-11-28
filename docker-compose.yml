@@ -1,0 +1,12 @@
+services:
+  manager:
+    build: .
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      MANAGER_TOKEN: ${MANAGER_TOKEN:?set MANAGER_TOKEN}
+      HOSTS_FILE: /config/hosts.json
+      SSH_IDENTITY: /run/secrets/id_ed25519
+    volumes:
+      - ./config/hosts.json:/config/hosts.json:ro
+      - ./secrets/id_ed25519:/run/secrets/id_ed25519:ro

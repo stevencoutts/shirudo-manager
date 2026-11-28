@@ -1,0 +1,4 @@
+config/hosts.json
+secrets/
+node_modules/
+*.log

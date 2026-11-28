@@ -1,0 +1,16 @@
+{
+  "operator": {
+    "host": "shirudo-op",
+    "user": "steven",
+    "shirudo": "/usr/bin/shirudo",
+    "keysDir": "/absolute/path/to/bpf-key-directory"
+  },
+  "targets": [
+    {
+      "name": "kore",
+      "host": "10.100.100.90",
+      "user": "root",
+      "shirudo": "/run/shirudo/runtime/usr/bin/shirudo"
+    }
+  ]
+}

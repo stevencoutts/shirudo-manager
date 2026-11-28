@@ -1,0 +1,6 @@
+.git
+secrets
+config/hosts.json
+node_modules
+*.log
+README.md

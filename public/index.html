@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>shirudo manager</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <p class="eyebrow">shirudo lab</p>
+    <h1>Host manager</h1>
+    <p class="lede">Status from the target. Load takes a signed upatch. Unload is signed on the operator, then applied on the target.</p>
+  </header>
+  <section id="login" class="card">
+    <label for="token">Manager token</label>
+    <div class="row">
+      <input id="token" type="password" autocomplete="current-password">
+      <button id="unlock" type="button">Open</button>
+    </div>
+    <p id="login-error" class="error" hidden></p>
+  </section>
+  <main id="board" hidden></main>
+  <script src="/app.js"></script>
+</body>
+</html>
