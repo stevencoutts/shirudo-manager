@@ -185,10 +185,10 @@ async function renderHost(card, name) {
   const titleBlock = document.createElement('button');
   titleBlock.type = 'button';
   titleBlock.className = 'identity host-toggle';
-  titleBlock.setAttribute('aria-expanded', 'true');
+  titleBlock.setAttribute('aria-expanded', 'false');
   const chev = document.createElement('span');
   chev.className = 'chev';
-  chev.textContent = '▾';
+  chev.textContent = '▸';
   const titleWrap = document.createElement('div');
   const title = document.createElement('h2');
   title.textContent = state.name;
@@ -197,18 +197,34 @@ async function renderHost(card, name) {
   hostLine.textContent = state.host;
   titleWrap.append(title, hostLine);
   titleBlock.append(chev, glyph('server'), titleWrap);
+  const loadedRow = document.createElement('div');
+  loadedRow.className = 'host-loaded';
+  const loadedUpaches = (state.upatches || []).filter((upatch) => upatch.loaded === true);
+  for (const upatch of loadedUpaches) {
+    const chip = document.createElement('span');
+    chip.className = 'upatch-chip';
+    const label = document.createElement('span');
+    label.textContent = upatch.name || '';
+    chip.append(svg('shield'), label);
+    loadedRow.append(chip);
+  }
+  loadedRow.addEventListener('click', (event) => event.stopPropagation());
   const verdict = document.createElement('p');
   const verdictTone = verdictClass(state.status);
   verdict.className = `verdict ${verdictTone}`;
   verdict.append(svg(verdictTone === 'ok' ? 'check' : 'alert'), document.createTextNode(state.status || 'no verdict'));
-  head.append(titleBlock, verdict);
+  head.append(titleBlock);
+  if (loadedUpaches.length) head.append(loadedRow);
+  head.append(verdict);
   const body = document.createElement('div');
   body.className = 'host-body';
+  body.hidden = true;
   titleBlock.addEventListener('click', () => {
     body.hidden = !body.hidden;
     const open = !body.hidden;
     titleBlock.setAttribute('aria-expanded', String(open));
     chev.textContent = open ? '▾' : '▸';
+    loadedRow.hidden = open;
   });
   card.append(head, body);
 

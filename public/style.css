@@ -158,8 +158,9 @@ button.warn { color: var(--warn); border-color: rgba(231, 194, 122, 0.45); }
 .host-head {
   display: flex;
   justify-content: space-between;
-  gap: 24px;
+  gap: 16px 24px;
   align-items: center;
+  flex-wrap: wrap;
 }
 .identity { display: flex; gap: 14px; align-items: center; }
 button.host-toggle {
@@ -169,6 +170,29 @@ button.host-toggle {
   padding: 0;
   text-align: left;
   cursor: pointer;
+  flex: none;
+}
+.host-loaded {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 8rem;
+}
+.upatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--white);
+  font-size: 15px;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 button.host-toggle:hover { background: transparent; opacity: 0.8; }
 button.host-toggle h2, button.host-toggle .host-line { pointer-events: none; }
@@ -192,6 +216,7 @@ button.host-toggle h2, button.host-toggle .host-line { pointer-events: none; }
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: none;
   margin: 0;
   padding: 6px 12px;
   border-radius: 999px;
@@ -301,5 +326,6 @@ pre {
   h2 { font-size: 26px; }
   .cond-grid { grid-template-columns: 1fr; }
   .host-head, .upatch { align-items: flex-start; flex-direction: column; }
+  .host-loaded { justify-content: flex-start; }
   .upatch button { margin-left: 0; }
 }
