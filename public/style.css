@@ -162,6 +162,16 @@ button.warn { color: var(--warn); border-color: rgba(231, 194, 122, 0.45); }
   align-items: center;
 }
 .identity { display: flex; gap: 14px; align-items: center; }
+button.host-toggle {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+button.host-toggle:hover { background: transparent; opacity: 0.8; }
+button.host-toggle h2, button.host-toggle .host-line { pointer-events: none; }
 .glyph, .icon {
   display: inline-flex;
   align-items: center;

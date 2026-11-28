@@ -182,8 +182,13 @@ async function renderHost(card, name) {
   card.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'host-head';
-  const titleBlock = document.createElement('div');
-  titleBlock.className = 'identity';
+  const titleBlock = document.createElement('button');
+  titleBlock.type = 'button';
+  titleBlock.className = 'identity host-toggle';
+  titleBlock.setAttribute('aria-expanded', 'true');
+  const chev = document.createElement('span');
+  chev.className = 'chev';
+  chev.textContent = '▾';
   const titleWrap = document.createElement('div');
   const title = document.createElement('h2');
   title.textContent = state.name;
@@ -191,13 +196,21 @@ async function renderHost(card, name) {
   hostLine.className = 'host-line';
   hostLine.textContent = state.host;
   titleWrap.append(title, hostLine);
-  titleBlock.append(glyph('server'), titleWrap);
+  titleBlock.append(chev, glyph('server'), titleWrap);
   const verdict = document.createElement('p');
   const verdictTone = verdictClass(state.status);
   verdict.className = `verdict ${verdictTone}`;
   verdict.append(svg(verdictTone === 'ok' ? 'check' : 'alert'), document.createTextNode(state.status || 'no verdict'));
   head.append(titleBlock, verdict);
-  card.append(head);
+  const body = document.createElement('div');
+  body.className = 'host-body';
+  titleBlock.addEventListener('click', () => {
+    body.hidden = !body.hidden;
+    const open = !body.hidden;
+    titleBlock.setAttribute('aria-expanded', String(open));
+    chev.textContent = open ? '▾' : '▸';
+  });
+  card.append(head, body);
 
   const stats = document.createElement('div');
   stats.className = 'stats';
@@ -216,7 +229,7 @@ async function renderHost(card, name) {
   }
   const upatchStat = stat('layers', 'Upatches', String((state.upatches || []).length), true);
   stats.append(upatchStat);
-  card.append(stats, tamperDetail);
+  body.append(stats, tamperDetail);
 
   const conditions = fold('Conditions');
   const grid = document.createElement('div');
@@ -248,7 +261,7 @@ async function renderHost(card, name) {
     grid.append(item);
   }
   conditions.body.append(grid);
-  card.append(conditions.button, conditions.body);
+  body.append(conditions.button, conditions.body);
 
   const upatches = fold('Upatches');
   upatchStat.addEventListener('click', () => upatches.button.click());
@@ -283,7 +296,7 @@ async function renderHost(card, name) {
     list.append(row);
   }
   upatches.body.append(list);
-  card.append(upatches.button, upatches.body);
+  body.append(upatches.button, upatches.body);
 
   const loadFold = fold('Load');
   const actions = document.createElement('div');
@@ -297,11 +310,11 @@ async function renderHost(card, name) {
   refresh.addEventListener('click', () => renderHost(card, name));
   actions.append(file, load, refresh);
   loadFold.body.append(actions);
-  card.append(loadFold.button, loadFold.body);
+  body.append(loadFold.button, loadFold.body);
 
   const output = document.createElement('pre');
   output.hidden = true;
-  card.append(output);
+  body.append(output);
 }
 
 async function loadUpatch(card, name, fileInput, button) {
