@@ -356,7 +356,10 @@ function cvePanel() {
   const error = document.createElement('p');
   error.className = 'error cve-error';
   error.hidden = true;
-  cveFold.body.append(toolbar, list);
+  const source = document.createElement('p');
+  source.className = 'muted';
+  source.textContent = 'The list comes from upatch.dev.';
+  cveFold.body.append(source, toolbar, list);
   if (canOperate()) cveFold.body.append(cveAction());
   cveFold.body.append(status, error);
   panel.append(cveFold.button, cveFold.body);

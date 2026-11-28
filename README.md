@@ -45,6 +45,8 @@ The header is a shield and Shirudo Manager. Signed in, it shows Hosts, and an ad
 
 Host cards start collapsed. The collapsed card shows one green shield chip with the number of active upatches, not a chip per name, and the verdict is a green ok chip. Opening the card hides that count and lists each upatch with Unload, plus stats, conditions, Build, and Load. Build and Load start closed. Build is one editor: a filename bar, the source, a name field, and a green Build button. A build does not load the result. Refresh, Choose file, and Unload stay outlined. Build, Load upatch, Login, and Save are green `#9dface` with dark text.
 
+The Hosts view has a fold titled Upatch / CVEs. It starts closed. Opening it pulls the newest 30 CVEs from upatch.dev. A viewer can read the list. An operator or an admin can click a row, pick a host, and Build and load. The source is the `.bpf.c` linked from the CVE page on copper-helm/upatch-registry. Nothing loads automatically.
+
 Settings, for an admin, edits the operator and the host list. Viewers do not see build or load.
 
 The footer is the couttsnet logo, [Steven Coutts](https://stevec.couttsnet.com), GitHub, and MIT.
