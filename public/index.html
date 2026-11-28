@@ -7,20 +7,29 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <div class="columns" aria-hidden="true">
+    <span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span>
+    <span></span><span></span><span></span><span></span>
+  </div>
   <header>
-    <p class="eyebrow">shirudo lab</p>
-    <h1>Host manager</h1>
-    <p class="lede">Status from the target. Load takes a signed upatch. Unload is signed on the operator, then applied on the target.</p>
+    <p class="mark"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Shirudo</p>
+    <p class="mark-side">Host manager</p>
   </header>
-  <section id="login" class="card">
-    <label for="token">Manager token</label>
-    <div class="row">
-      <input id="token" type="password" autocomplete="current-password">
-      <button id="unlock" type="button">Open</button>
-    </div>
-    <p id="login-error" class="error" hidden></p>
-  </section>
-  <main id="board" hidden></main>
+  <div class="page">
+    <section id="login">
+      <p class="kicker">(Access)</p>
+      <h1>Open the board</h1>
+      <p class="lede">Status from the target. Load takes a signed upatch. Unload is signed on the operator, then applied on the target.</p>
+      <label for="token">Manager token</label>
+      <div class="row">
+        <input id="token" type="password" autocomplete="current-password" placeholder="Token">
+        <button id="unlock" type="button">Open</button>
+      </div>
+      <p id="login-error" class="error" hidden></p>
+    </section>
+    <main id="board" hidden></main>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>

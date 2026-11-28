@@ -33,6 +33,19 @@ function verdictClass(status) {
   return 'bad';
 }
 
+function kicker(text) {
+  const label = document.createElement('p');
+  label.className = 'kicker';
+  label.textContent = text;
+  return label;
+}
+
+function toneClass(value) {
+  const tone = String(value || '').toLowerCase();
+  if (tone === 'ok' || tone === 'warn' || tone === 'alert') return tone;
+  return '';
+}
+
 async function openBoard() {
   loginError.hidden = true;
   try {
@@ -80,24 +93,32 @@ async function renderHost(card, name) {
   card.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'host-head';
+  const titleBlock = document.createElement('div');
   const title = document.createElement('h2');
-  title.textContent = `${state.name} · ${state.host}`;
+  title.textContent = state.name;
+  const hostLine = document.createElement('p');
+  hostLine.className = 'host-line';
+  hostLine.textContent = state.host;
+  titleBlock.append(title, hostLine);
   const verdict = document.createElement('p');
   verdict.className = `verdict ${verdictClass(state.status)}`;
   verdict.textContent = state.status || 'no verdict';
-  head.append(title, verdict);
+  head.append(titleBlock, verdict);
   card.append(head);
 
+  card.append(kicker('(Conditions)'));
   const conditions = document.createElement('table');
   conditions.innerHTML = '<thead><tr><th>Condition</th><th>Status</th><th>Detail</th></tr></thead>';
   const body = document.createElement('tbody');
   for (const condition of state.conditions) {
     const row = document.createElement('tr');
-    for (const value of [condition.type, condition.status, condition.detail]) {
+    const values = [condition.type, condition.status, condition.detail];
+    values.forEach((value, index) => {
       const cell = document.createElement('td');
       cell.textContent = value ?? '';
+      if (index === 1) cell.className = toneClass(value);
       row.append(cell);
-    }
+    });
     body.append(row);
   }
   conditions.append(body);
@@ -110,10 +131,9 @@ async function renderHost(card, name) {
     card.append(note);
   }
 
-  const loaded = document.createElement('h3');
-  loaded.textContent = 'Upatches';
-  card.append(loaded);
+  card.append(kicker('(Upatches)'));
   const table = document.createElement('table');
+  table.className = 'upatches';
   table.innerHTML = '<thead><tr><th>Name</th><th>Loaded</th><th>Type</th><th>Payload</th><th></th></tr></thead>';
   const rows = document.createElement('tbody');
   const unloadable = new Set(state.unloadable.map((item) => `${item.name}:${item.payload_sha256}`));
@@ -147,6 +167,7 @@ async function renderHost(card, name) {
   table.append(rows);
   card.append(table);
 
+  card.append(kicker('(Load)'));
   const actions = document.createElement('div');
   actions.className = 'actions row';
   const file = document.createElement('input');
