@@ -358,20 +358,26 @@ function cvePanel() {
   error.hidden = true;
   const source = document.createElement('p');
   source.className = 'muted';
-  source.textContent = 'The list comes from upatch.dev.';
-  cveFold.body.append(source, toolbar, list);
-  if (canOperate()) cveFold.body.append(cveAction());
-  cveFold.body.append(status, error);
+  source.textContent = 'The list comes from upatch.dev and stevencoutts/shirudo-upatches.';
+  cveFold.body.append(source, toolbar, list, cveDetail(), status, error);
   panel.append(cveFold.button, cveFold.body);
   return panel;
+}
+
+function cveDetail() {
+  const detail = document.createElement('div');
+  detail.className = 'cve-detail';
+  detail.hidden = true;
+  const description = document.createElement('p');
+  description.className = 'cve-description';
+  detail.append(description);
+  if (canOperate()) detail.append(cveAction());
+  return detail;
 }
 
 function cveAction() {
   const action = document.createElement('div');
   action.className = 'cve-action';
-  action.hidden = true;
-  const picked = document.createElement('strong');
-  picked.className = 'cve-picked';
   const label = document.createElement('label');
   label.append(document.createTextNode('Host'));
   const select = document.createElement('select');
@@ -379,7 +385,7 @@ function cveAction() {
   label.append(select);
   const go = buttonWithIcon('Build and load', 'upload', 'primary');
   go.addEventListener('click', () => applyCve(go));
-  action.append(picked, label, go);
+  action.append(label, go);
   return action;
 }
 
@@ -389,19 +395,34 @@ function boardHostNames() {
     .filter(Boolean);
 }
 
+function cveRowTitle(item) {
+  const slug = String(item.id || '').trim().toLowerCase();
+  if (item.source === 'shirudo-upatches') {
+    if (slug) return slug;
+    const sentence = String(item.title || '').replace(/`/g, '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0] || '';
+    return sentence.length > 48 ? `${sentence.slice(0, 45).trim()}…` : sentence;
+  }
+  const title = String(item.title || '').replace(/\s+/g, ' ').trim();
+  if (title && title.length <= 80) return title;
+  return slug || title.slice(0, 80);
+}
+
 function cveRow(item) {
-  const row = document.createElement(canOperate() ? 'button' : 'div');
+  const row = document.createElement('button');
+  row.type = 'button';
   row.className = 'cve-row';
   row.dataset.id = item.id || '';
-  if (row.tagName === 'BUTTON') {
-    row.type = 'button';
-    row.addEventListener('click', () => selectCve(item));
-  }
+  row.setAttribute('aria-expanded', 'false');
+  row.addEventListener('click', () => selectCve(item));
   const id = document.createElement('strong');
   id.textContent = item.id || '';
   const title = document.createElement('span');
-  title.textContent = item.title || '';
-  row.append(id, title);
+  title.className = 'cve-row-title';
+  title.textContent = cveRowTitle(item);
+  const origin = document.createElement('span');
+  origin.className = 'cve-origin';
+  origin.textContent = item.source || '';
+  row.append(id, title, origin);
   return row;
 }
 
@@ -426,9 +447,35 @@ function showCveFeedback(kind, message) {
 
 function selectCve(item) {
   const panel = document.querySelector('#cve-panel');
-  const action = panel.querySelector('.cve-action');
-  if (!action) return;
-  const select = action.querySelector('select');
+  const detail = panel?.querySelector('.cve-detail');
+  if (!panel || !detail) return;
+  if (!detail.hidden && detail.dataset.id === (item.id || '')) {
+    detail.hidden = true;
+    detail.dataset.id = '';
+    for (const row of panel.querySelectorAll('.cve-row')) {
+      row.classList.remove('is-selected');
+      row.setAttribute('aria-expanded', 'false');
+    }
+    return;
+  }
+  placeCveDetail(panel, detail, item);
+}
+
+function placeCveDetail(panel, detail, item) {
+  const id = item.id || '';
+  const row = [...panel.querySelectorAll('.cve-row')].find((el) => el.dataset.id === id);
+  if (row) row.after(detail);
+  detail.hidden = false;
+  detail.dataset.id = id;
+  const text = (item.description || '').trim();
+  detail.querySelector('.cve-description').textContent = text || 'No description';
+  for (const el of panel.querySelectorAll('.cve-row')) {
+    const on = id !== '' && el.dataset.id === id;
+    el.classList.toggle('is-selected', on);
+    el.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  const select = detail.querySelector('select');
+  if (!select) return;
   select.replaceChildren();
   for (const name of boardHostNames()) {
     const option = document.createElement('option');
@@ -436,20 +483,15 @@ function selectCve(item) {
     option.textContent = name;
     select.append(option);
   }
-  action.dataset.id = item.id || '';
-  action.querySelector('.cve-picked').textContent = item.id || '';
-  for (const row of panel.querySelectorAll('.cve-row')) {
-    row.classList.toggle('is-selected', row.dataset.id === item.id);
-  }
-  action.hidden = false;
-  if (!select.options.length) showCveFeedback('error', 'No host is on the board.');
+  const error = panel.querySelector('.cve-error');
+  if (!select.options.length && error && error.hidden) showCveFeedback('error', 'No host is on the board.');
 }
 
 async function applyCve(button) {
   const panel = document.querySelector('#cve-panel');
-  const action = panel.querySelector('.cve-action');
-  const id = action.dataset.id || '';
-  const host = action.querySelector('select').value;
+  const detail = panel.querySelector('.cve-detail');
+  const id = detail?.dataset.id || '';
+  const host = detail?.querySelector('select')?.value || '';
   if (!id || !host) {
     showCveFeedback('error', host ? 'Choose a CVE.' : 'No host is on the board.');
     return;
@@ -486,33 +528,43 @@ async function renderCves(refresh) {
   const list = panel.querySelector('.cve-list');
   const error = panel.querySelector('.cve-error');
   const button = panel.querySelector('.cve-refresh');
-  const selected = panel.querySelector('.cve-action')?.dataset.id || '';
+  const detail = panel.querySelector('.cve-detail');
+  const selected = detail && !detail.hidden ? (detail.dataset.id || '') : '';
+  if (detail && list.contains(detail)) list.after(detail);
   button.disabled = true;
   if (!list.childElementCount) {
     const reading = document.createElement('p');
     reading.className = 'reading';
-    reading.textContent = 'Reading the upatch feed.';
+    reading.textContent = 'Reading CVEs.';
     list.append(reading);
   }
   try {
     const data = await api(`/api/upatch-cves${refresh ? '?refresh=1' : ''}`);
-    error.hidden = true;
-    error.textContent = '';
+    const problems = Array.isArray(data.errors) ? data.errors.map((entry) => entry && entry.error).filter(Boolean) : [];
+    if (problems.length) {
+      error.hidden = false;
+      error.textContent = problems.join(' ');
+    } else {
+      error.hidden = true;
+      error.textContent = '';
+    }
     list.replaceChildren();
     const items = Array.isArray(data.items) ? data.items : [];
     if (!items.length) {
       const empty = document.createElement('p');
       empty.className = 'empty';
-      empty.textContent = 'The feed has no CVEs.';
+      empty.textContent = 'No CVEs.';
       list.append(empty);
-      return;
+    } else {
+      for (const item of items) list.append(cveRow(item));
     }
-    for (const item of items) list.append(cveRow(item));
-    if (selected) {
-      const match = [...list.querySelectorAll('.cve-row')].find((row) => row.dataset.id === selected);
-      const action = panel.querySelector('.cve-action');
-      if (match) match.classList.add('is-selected');
-      else if (action) action.hidden = true;
+    if (selected && detail) {
+      const match = items.find((item) => item.id === selected);
+      if (match) placeCveDetail(panel, detail, match);
+      else {
+        detail.hidden = true;
+        detail.dataset.id = '';
+      }
     }
   } catch (err) {
     const reading = list.querySelector('.reading');

@@ -42,12 +42,18 @@ const MAX_SOURCE = 256 * 1024;
 const MAX_BTF = 16 * 1024 * 1024;
 const SESSION_MS = 12 * 60 * 60 * 1000;
 export const UPATCH_FEED_URL = 'https://upatch.dev/feed.xml';
+export const SHIRUDO_UPATCHES_URL = 'https://github.com/stevencoutts/shirudo-upatches';
+const SHIRUDO_CONTENTS_URL = 'https://api.github.com/repos/stevencoutts/shirudo-upatches/contents/cve';
+const SHIRUDO_RAW_ROOT = 'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main';
 const FEED_MAX_BYTES = 256 * 1024;
 const FEED_TIMEOUT_MS = 8000;
 const FEED_CACHE_MS = 5 * 60 * 1000;
 const CVE_RE = /CVE-\d{4}-\d{4,}/;
 const CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/;
+const CVE_SLUG_RE = /^cve-\d{4}-\d{4,}$/;
 const ARTIFACT_TIMEOUT_MS = 8000;
+const DESCRIPTION_MAX = 8000;
+const SHIRUDO_LIST_MAX = 30;
 // Observed on https://upatch.dev/cve/CVE-2026-88069 (HTML and the .md twin):
 // the page links the source tree
 // https://github.com/copper-helm/upatch-registry/tree/main/upatches/cve-2026-88069
@@ -57,6 +63,9 @@ const ARTIFACT_TIMEOUT_MS = 8000;
 // https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c
 // The file name is not the CVE id, so the listing is what we follow. The upatch
 // name is the CVE id: NAME_RE accepts CVE-2026-88069.
+// stevencoutts/shirudo-upatches keeps programs under cve/. Today that is a file
+// cve/<id>.bpf.c, described by the repository README. A directory cve/<id>/ with
+// README.md and one .bpf.c is accepted too. No GitHub token is sent.
 
 function allowedArtifactUrl(value) {
   let url;
@@ -71,10 +80,12 @@ function allowedArtifactUrl(value) {
     return CVE_ID_RE.test(id) && url.pathname === `/cve/${id}`;
   }
   if (url.hostname === 'api.github.com') {
-    return /^\/repos\/copper-helm\/upatch-registry\/contents\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}$/.test(url.pathname);
+    return /^\/repos\/copper-helm\/upatch-registry\/contents\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}$/.test(url.pathname)
+      || /^\/repos\/stevencoutts\/shirudo-upatches\/contents\/cve(?:\/cve-\d{4}-\d{4,})?$/.test(url.pathname);
   }
   if (url.hostname === 'raw.githubusercontent.com') {
-    return /^\/copper-helm\/upatch-registry\/main\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:bpf\.c|upatch)$/.test(url.pathname);
+    return /^\/copper-helm\/upatch-registry\/main\/upatches\/[a-z0-9][a-z0-9_.-]{0,80}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:bpf\.c|upatch)$/.test(url.pathname)
+      || /^\/stevencoutts\/shirudo-upatches\/main\/(?:README\.md|cve\/cve-\d{4}-\d{4,}\.bpf\.c|cve\/cve-\d{4}-\d{4,}\/README\.md|cve\/cve-\d{4}-\d{4,}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.bpf\.c)$/.test(url.pathname);
   }
   return false;
 }
@@ -111,7 +122,7 @@ function acceptFor(url) {
   const host = new URL(url).hostname;
   if (host === 'api.github.com') return 'application/vnd.github+json';
   if (url.endsWith('.upatch')) return 'application/octet-stream';
-  if (url.endsWith('.bpf.c')) return 'text/plain';
+  if (url.endsWith('.bpf.c') || url.endsWith('.md')) return 'text/plain';
   return 'text/html';
 }
 
@@ -143,7 +154,7 @@ async function readLimited(url, maxBytes, timeoutMs) {
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw bad('upatch source is unavailable', 502);
+      throw bad('upatch source is unavailable', response.status === 404 ? 404 : 502);
     }
     const declared = Number(response.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -230,7 +241,9 @@ export function parseUpatchFeed(xml) {
       id,
       title: title.slice(0, 180),
       link,
-      date: date || null
+      date: date || null,
+      description: description.slice(0, DESCRIPTION_MAX),
+      source: 'upatch.dev'
     });
   }
   if (!items.length) throw bad('upatch feed is invalid', 502);
@@ -309,13 +322,21 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
     return readFeed(feedUrl, feedTimeoutMs);
   }
 
+  function listedError(err, fallback) {
+    const message = err && err.message;
+    if (message === 'upatch feed is unavailable' || message === 'upatch feed is invalid' || message === 'upatch feed is too large' || message === 'shirudo upatches are unavailable') {
+      return message;
+    }
+    return fallback;
+  }
+
   function cveList(refresh) {
-    if (!refresh && feedCache && Date.now() - feedCache.at < FEED_CACHE_MS) return Promise.resolve(feedCache.items);
+    if (!refresh && feedCache && Date.now() - feedCache.at < FEED_CACHE_MS) return Promise.resolve(feedCache.payload);
     if (!refresh && feedPending) return feedPending;
     const job = (async () => {
-      const items = parseUpatchFeed(await pullFeedText());
-      feedCache = { at: Date.now(), items };
-      return items;
+      const payload = await collectCvePayload();
+      feedCache = { at: Date.now(), payload };
+      return payload;
     })();
     if (!refresh) {
       feedPending = job;
@@ -324,6 +345,109 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
       }).catch(() => {});
     }
     return job;
+  }
+
+  async function collectCvePayload() {
+    const [feedResult, ownResult] = await Promise.allSettled([
+      pullFeedText().then((text) => parseUpatchFeed(text)),
+      loadShirudoItems()
+    ]);
+    const errors = [];
+    const feedItems = feedResult.status === 'fulfilled' ? feedResult.value : [];
+    const ownItems = ownResult.status === 'fulfilled' ? ownResult.value : [];
+    if (feedResult.status === 'rejected') {
+      errors.push({ source: 'upatch.dev', error: listedError(feedResult.reason, 'upatch feed is unavailable') });
+    }
+    if (ownResult.status === 'rejected') {
+      errors.push({ source: 'shirudo-upatches', error: listedError(ownResult.reason, 'shirudo upatches are unavailable') });
+    }
+    if (feedResult.status === 'rejected' && ownResult.status === 'rejected') {
+      throw bad(errors[0].error, 502);
+    }
+    const ownIds = new Set(ownItems.map((item) => item.id));
+    return {
+      sources: [
+        { name: 'upatch.dev', url: feedUrl },
+        { name: 'shirudo-upatches', url: SHIRUDO_UPATCHES_URL }
+      ],
+      errors,
+      items: [...ownItems, ...feedItems.filter((item) => !ownIds.has(item.id))]
+    };
+  }
+
+  async function readOptionalText(url) {
+    try {
+      return (await pullArtifact(url, MAX_SOURCE)).toString('utf8').replace(/^\uFEFF/, '').replace(/\u0000/g, '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function readmeTitle(text) {
+    const plain = String(text || '').replace(/`/g, '').replace(/^#+\s*/gm, '').trim();
+    const sentence = plain.split(/(?<=[.!?])\s/)[0] || plain;
+    return sentence.replace(/\s+/g, ' ').slice(0, 180);
+  }
+
+  function paragraphsMentioning(readme, id, filename) {
+    const idNeedle = id.toLowerCase();
+    const fileNeedle = String(filename || '').toLowerCase();
+    const hits = readme.split(/\n{2,}/).map((part) => part.trim()).filter((part) => {
+      const text = part.toLowerCase();
+      return text.includes(idNeedle) || (fileNeedle && text.includes(fileNeedle));
+    });
+    return hits.join('\n\n').slice(0, DESCRIPTION_MAX);
+  }
+
+  function shirudoSlug(name) {
+    return CVE_SLUG_RE.test(name) ? name : '';
+  }
+
+  async function loadShirudoItems() {
+    let listing;
+    try {
+      listing = JSON.parse((await pullArtifact(SHIRUDO_CONTENTS_URL, MAX_SOURCE)).toString('utf8'));
+    } catch {
+      throw bad('shirudo upatches are unavailable', 502);
+    }
+    if (!Array.isArray(listing)) throw bad('shirudo upatches are unavailable', 502);
+    const kinds = new Map();
+    for (const entry of listing) {
+      if (!entry || typeof entry.name !== 'string') continue;
+      if (entry.type === 'dir') {
+        const slug = shirudoSlug(entry.name);
+        if (slug) kinds.set(slug, 'dir');
+      } else if (entry.type === 'file' && entry.name.endsWith('.bpf.c')) {
+        const slug = shirudoSlug(entry.name.slice(0, -'.bpf.c'.length));
+        if (slug && !kinds.has(slug)) kinds.set(slug, 'file');
+      }
+      if (kinds.size >= SHIRUDO_LIST_MAX) break;
+    }
+    const slugs = [...kinds.keys()].slice(0, SHIRUDO_LIST_MAX);
+    const described = await Promise.all(slugs.map(async (slug) => {
+      const fromDir = kinds.get(slug) === 'dir'
+        ? (await readOptionalText(`${SHIRUDO_RAW_ROOT}/cve/${slug}/README.md`)).slice(0, DESCRIPTION_MAX)
+        : '';
+      return { slug, fromDir };
+    }));
+    let repoReadme = '';
+    if (described.some((item) => !item.fromDir)) {
+      repoReadme = await readOptionalText(`${SHIRUDO_RAW_ROOT}/README.md`);
+    }
+    return described.map(({ slug, fromDir }) => {
+      const id = slug.toUpperCase();
+      const description = fromDir || paragraphsMentioning(repoReadme, id, `${slug}.bpf.c`);
+      return {
+        id,
+        title: readmeTitle(description),
+        link: kinds.get(slug) === 'dir'
+          ? `${SHIRUDO_UPATCHES_URL}/tree/main/cve/${slug}`
+          : `${SHIRUDO_UPATCHES_URL}/blob/main/cve/${slug}.bpf.c`,
+        date: null,
+        description,
+        source: 'shirudo-upatches'
+      };
+    });
   }
 
   function persist(next) {
@@ -582,7 +706,56 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
     return readLimited(url, maxBytes, ARTIFACT_TIMEOUT_MS);
   }
 
+  function pickShirudoSource(slug, listingText) {
+    let files;
+    try {
+      files = JSON.parse(listingText);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(files)) return null;
+    const sources = [];
+    for (const file of files) {
+      if (!file || file.type !== 'file' || typeof file.name !== 'string' || typeof file.download_url !== 'string') continue;
+      if (!file.name.endsWith('.bpf.c') || !allowedArtifactUrl(file.download_url)) continue;
+      const pathname = new URL(file.download_url).pathname;
+      if (pathname !== `/stevencoutts/shirudo-upatches/main/cve/${slug}/${file.name}`) continue;
+      sources.push(file);
+    }
+    if (sources.length !== 1) return null;
+    return sources[0].download_url;
+  }
+
+  async function resolveShirudoArtifact(id) {
+    const slug = id.toLowerCase();
+    if (!CVE_SLUG_RE.test(slug)) return null;
+    let listingText = '';
+    try {
+      listingText = (await pullArtifact(`${SHIRUDO_CONTENTS_URL}/${slug}`, MAX_SOURCE)).toString('utf8');
+    } catch (err) {
+      if (!err || err.status !== 404) throw err;
+    }
+    if (listingText) {
+      const dirUrl = pickShirudoSource(slug, listingText);
+      if (!dirUrl) throw bad('this CVE has no fetchable upatch', 422);
+      const bytes = await pullArtifact(dirUrl, MAX_SOURCE);
+      if (!bytes.length) throw bad('this CVE has no fetchable upatch', 422);
+      return { kind: 'source', bytes };
+    }
+    const flatUrl = `${SHIRUDO_RAW_ROOT}/cve/${slug}.bpf.c`;
+    try {
+      const bytes = await pullArtifact(flatUrl, MAX_SOURCE);
+      if (!bytes.length) throw bad('this CVE has no fetchable upatch', 422);
+      return { kind: 'source', bytes };
+    } catch (err) {
+      if (err && err.status === 404) return null;
+      throw err;
+    }
+  }
+
   async function resolveCveArtifact(id) {
+    const own = await resolveShirudoArtifact(id);
+    if (own) return own;
     const page = (await pullArtifact(`https://upatch.dev/cve/${id}`, MAX_SOURCE)).toString('utf8');
     const slug = registrySlug(page);
     if (!slug) throw bad('this CVE has no fetchable upatch', 422);
@@ -654,8 +827,7 @@ export function createApp({ hosts: initialHosts, token, identity, sshBin, run = 
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/upatch-cves') {
-        const items = await cveList(url.searchParams.get('refresh') === '1');
-        json(res, 200, { source: feedUrl, items });
+        json(res, 200, await cveList(url.searchParams.get('refresh') === '1'));
         return;
       }
       if (url.pathname === '/api/settings' && (req.method === 'GET' || req.method === 'PUT' || req.method === 'PATCH')) {

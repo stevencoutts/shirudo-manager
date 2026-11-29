@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createApp, UPATCH_FEED_URL } from './server.js';
+import { createApp, SHIRUDO_UPATCHES_URL, UPATCH_FEED_URL } from './server.js';
 import { runRemote } from './ssh.js';
 import { btfScript, loadHosts, redact, remoteCommand, resolveBuildName, sourceBuildScript, unloadBuildScript } from './lib.js';
 
@@ -827,6 +827,10 @@ test('upatch cve list is cached, readable by every role, and a bad feed is an er
       if (mode === 'bad') return '<rss><channel></channel></rss>';
       if (mode === 'big') return 'x'.repeat(256 * 1024 + 1);
       return SAMPLE_FEED;
+    },
+    fetchUpatch: async () => {
+      if (mode === 'down' || mode === 'bad' || mode === 'big') throw new Error('shirudo down');
+      return '[]';
     }
   });
   const server = await listen(app);
@@ -870,19 +874,27 @@ test('upatch cve list is cached, readable by every role, and a bad feed is an er
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
     assert.equal(calls, 1);
-    assert.equal(first.body.source, 'https://upatch.dev/feed.xml');
+    assert.deepEqual(first.body.sources, [
+      { name: 'upatch.dev', url: 'https://upatch.dev/feed.xml' },
+      { name: 'shirudo-upatches', url: SHIRUDO_UPATCHES_URL }
+    ]);
+    assert.deepEqual(first.body.errors, []);
     assert.deepEqual(first.body.items, [
       {
         id: 'CVE-2026-88069',
         title: 'Pandora mitigation',
         link: 'https://upatch.dev/cve/CVE-2026-88069',
-        date: 'Wed, 25 Nov 2026 16:31:36 GMT'
+        date: 'Wed, 25 Nov 2026 16:31:36 GMT',
+        description: "Refuses Pandora archive extractor writes outside a task's extracted directory. Status: vetted.",
+        source: 'upatch.dev'
       },
       {
         id: 'CVE-2026-9558',
         title: 'Mautic mitigation',
         link: null,
-        date: 'Wed, 25 Nov 2026 14:35:57 GMT'
+        date: 'Wed, 25 Nov 2026 14:35:57 GMT',
+        description: 'Refuses subprocess execution.',
+        source: 'upatch.dev'
       }
     ]);
     assert.equal(JSON.stringify(first.body).includes(keysDir), false);
@@ -956,7 +968,8 @@ test('upatch feed reader talks only to the configured stub', async () => {
     identity: '/tmp/not-a-real-key',
     sshBin: 'ssh',
     usersFile,
-    feedUrl: `${base}/feed.xml`
+    feedUrl: `${base}/feed.xml`,
+    fetchUpatch: async () => '[]'
   });
   const server = await listen(app);
   try {
@@ -987,7 +1000,10 @@ test('upatch feed reader talks only to the configured stub', async () => {
         sshBin: 'ssh',
         usersFile,
         feedUrl,
-        feedTimeoutMs
+        feedTimeoutMs,
+        fetchUpatch: async () => {
+          throw new Error('shirudo down');
+        }
       });
       const nextServer = await listen(next);
       try {
@@ -1048,6 +1064,12 @@ test('cve build-and-load uses the fetched source or signed bytes, and viewers ca
     fetchUpatch: async (url) => {
       urls.push(url);
       if (fail) throw new Error('connect refused');
+      if (url.startsWith('https://api.github.com/repos/stevencoutts/shirudo-upatches/')
+        || url.startsWith('https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/')) {
+        const missing = new Error('missing');
+        missing.status = 404;
+        throw missing;
+      }
       if (url === 'https://upatch.dev/cve/CVE-2026-88069') return tree('cve-2026-88069');
       if (url === 'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-88069') {
         return JSON.stringify([{
@@ -1129,7 +1151,7 @@ test('cve build-and-load uses the fetched source or signed bytes, and viewers ca
     assert.equal(missing.body.error, 'this CVE has no fetchable upatch');
     assert.equal(calls.length, 0);
     assert.equal(urls.some((url) => url.includes('evil.example')), false);
-    assert.equal(urls.some((url) => url.endsWith('.bpf.c')), false);
+    assert.equal(urls.some((url) => url.includes('upatch-registry') && url.endsWith('.bpf.c')), false);
 
     fail = true;
     const down = await call(server, 'POST', '/api/hosts/spare/cve-load', {
@@ -1155,6 +1177,8 @@ test('cve build-and-load uses the fetched source or signed bytes, and viewers ca
     assert.equal(JSON.stringify(built.body).includes('SHIRUDO_SRC_MARKER'), false);
     assert.equal(JSON.stringify(built.body).includes('upatchBase64'), false);
     assert.deepEqual(urls, [
+      'https://api.github.com/repos/stevencoutts/shirudo-upatches/contents/cve/cve-2026-88069',
+      'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/cve/cve-2026-88069.bpf.c',
       'https://upatch.dev/cve/CVE-2026-88069',
       'https://api.github.com/repos/copper-helm/upatch-registry/contents/upatches/cve-2026-88069',
       'https://raw.githubusercontent.com/copper-helm/upatch-registry/main/upatches/cve-2026-88069/cve-2026-88069-extractor-block.bpf.c'
@@ -1192,6 +1216,194 @@ test('cve build-and-load uses the fetched source or signed bytes, and viewers ca
     assert.equal(extra[0].host, '192.0.2.10');
     assert.equal(extra[0].script.includes('upatch load'), true);
     assert.equal(extra[0].input.equals(signed), true);
+  } finally {
+    server.close();
+    fs.rmSync(wrapper, { force: true });
+    fs.rmSync(usersFile, { force: true });
+  }
+});
+
+test('cve list includes both sources, returns descriptions, and builds a shirudo bpf.c', async () => {
+  const usersFile = path.join(os.tmpdir(), `shirudo-users-${process.pid}-cve-both.json`);
+  const wrapper = path.join(os.tmpdir(), `shirudo-ssh-both-${process.pid}.sh`);
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(here, 'tests', 'fake-ssh.js'))} "$@"\n`, { mode: 0o755 });
+  const board = hosts();
+  board.targets.push({
+    name: 'spare',
+    host: '192.0.2.20',
+    user: 'root',
+    shirudo: '/usr/bin/shirudo'
+  });
+  const ownSource = 'int BPF_PROG(nfs) { return 0; }\n/* SHIRUDO_SRC_MARKER */\n';
+  const repoReadme = [
+    '# shirudo-upatches',
+    '',
+    'These are upatch sources for the lab.',
+    '',
+    '`cve/cve-2026-99310.bpf.c` drops packets on local port 2049 so the NFSv4 `EXCHANGE_ID` path is not reached. An already-open NFS session stalls.',
+    '',
+    'Port 22 is not in the program.'
+  ].join('\n');
+  const urls = [];
+  const calls = [];
+  let feedMode = 'ok';
+  let ownMode = 'ok';
+  const app = createApp({
+    hosts: board,
+    token: 'test-token-value-1',
+    identity: wrapper,
+    sshBin: wrapper,
+    usersFile,
+    run: (options) => {
+      const input = Buffer.from(options.input || Buffer.alloc(0));
+      calls.push({ host: options.host, script: options.script, input });
+      return runRemote({ ...options, sshBin: wrapper, input });
+    },
+    fetchUpatchFeed: async () => {
+      if (feedMode === 'down') throw new Error('feed down');
+      return SAMPLE_FEED;
+    },
+    fetchUpatch: async (url) => {
+      urls.push(url);
+      if (ownMode === 'down') throw new Error('shirudo down');
+      if (url === 'https://api.github.com/repos/stevencoutts/shirudo-upatches/contents/cve') {
+        return JSON.stringify([
+          {
+            name: 'cve-2026-99310.bpf.c',
+            type: 'file',
+            download_url: 'https://evil.example/cve-2026-99310.bpf.c'
+          },
+          { name: 'cve-2026-88069', type: 'dir' },
+          { name: 'cve-2026-70001', type: 'dir' },
+          { name: 'notes.txt', type: 'file', download_url: 'https://evil.example/notes.txt' }
+        ]);
+      }
+      if (url === 'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/README.md') return repoReadme;
+      if (url === 'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/cve/cve-2026-88069/README.md') {
+        return 'Refuses the shirudo copy of Pandora writes.\n';
+      }
+      if (url === 'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/cve/cve-2026-70001/README.md') {
+        const missing = new Error('missing');
+        missing.status = 404;
+        throw missing;
+      }
+      if (url === 'https://api.github.com/repos/stevencoutts/shirudo-upatches/contents/cve/cve-2026-99310') {
+        const missing = new Error('missing');
+        missing.status = 404;
+        throw missing;
+      }
+      if (url === 'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/cve/cve-2026-99310.bpf.c') return ownSource;
+      throw new Error(`unexpected upatch url ${url}`);
+    }
+  });
+  const server = await listen(app);
+  try {
+    const login = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'admin', password: 'test-token-value-1' })
+    });
+    const token = login.body.token;
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1', role: 'viewer' })
+    });
+    await call(server, 'POST', '/api/users', {
+      token,
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1', role: 'operator' })
+    });
+    const viewerLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'viewer1', password: 'viewer-password-1' })
+    });
+    const operatorLogin = await call(server, 'POST', '/api/login', {
+      token: '',
+      contentType: 'application/json',
+      body: JSON.stringify({ username: 'operator1', password: 'operator-password-1' })
+    });
+
+    const listed = await call(server, 'GET', '/api/upatch-cves', { token: viewerLogin.body.token });
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    assert.deepEqual(listed.body.errors, []);
+    assert.deepEqual(listed.body.sources.map((item) => item.name), ['upatch.dev', 'shirudo-upatches']);
+    assert.deepEqual(listed.body.items.map((item) => item.id), [
+      'CVE-2026-99310',
+      'CVE-2026-88069',
+      'CVE-2026-70001',
+      'CVE-2026-9558'
+    ]);
+    const own = listed.body.items[0];
+    const duplicate = listed.body.items[1];
+    const missingReadme = listed.body.items[2];
+    const feedOnly = listed.body.items[3];
+    assert.equal(own.source, 'shirudo-upatches');
+    assert.equal(own.description, '`cve/cve-2026-99310.bpf.c` drops packets on local port 2049 so the NFSv4 `EXCHANGE_ID` path is not reached. An already-open NFS session stalls.');
+    assert.equal(own.description.includes('Port 22'), false);
+    assert.equal(duplicate.source, 'shirudo-upatches');
+    assert.equal(duplicate.description, 'Refuses the shirudo copy of Pandora writes.');
+    assert.equal(duplicate.description.includes('archive extractor'), false);
+    assert.equal(listed.body.items.filter((item) => item.id === 'CVE-2026-88069').length, 1);
+    assert.equal(missingReadme.source, 'shirudo-upatches');
+    assert.equal(missingReadme.description, '');
+    assert.equal(feedOnly.source, 'upatch.dev');
+    assert.equal(feedOnly.description, 'Refuses subprocess execution.');
+    assert.equal(urls.some((url) => url.includes('evil.example')), false);
+    assert.equal(urls.some((url) => url.includes('upatch.dev')), false);
+    assert.equal(urls.some((url) => url.endsWith('.bpf.c')), false);
+
+    feedMode = 'down';
+    const feedDown = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token });
+    assert.equal(feedDown.status, 200, JSON.stringify(feedDown.body));
+    assert.equal(feedDown.body.errors[0].error, 'upatch feed is unavailable');
+    assert.equal(feedDown.body.items.some((item) => item.id === 'CVE-2026-99310'), true);
+    assert.equal(feedDown.body.items.some((item) => item.source === 'upatch.dev'), false);
+    assert.equal(feedDown.body.items[0].description.includes('port 2049'), true);
+
+    feedMode = 'ok';
+    ownMode = 'down';
+    const ownDown = await call(server, 'GET', '/api/upatch-cves?refresh=1', { token });
+    assert.equal(ownDown.status, 200, JSON.stringify(ownDown.body));
+    assert.equal(ownDown.body.errors.some((item) => item.source === 'shirudo-upatches' && item.error === 'shirudo upatches are unavailable'), true);
+    assert.equal(ownDown.body.items.some((item) => item.id === 'CVE-2026-88069' && item.source === 'upatch.dev'), true);
+    assert.equal(ownDown.body.items.some((item) => item.source === 'shirudo-upatches'), false);
+    ownMode = 'ok';
+
+    const before = urls.length;
+    const forbidden = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token: viewerLogin.body.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-99310' })
+    });
+    assert.equal(forbidden.status, 403);
+    assert.deepEqual(forbidden.body, { error: 'forbidden' });
+    assert.equal(urls.length, before);
+    assert.equal(calls.length, 0);
+
+    urls.length = 0;
+    const built = await call(server, 'POST', '/api/hosts/spare/cve-load', {
+      token: operatorLogin.body.token,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'CVE-2026-99310' })
+    });
+    assert.equal(built.status, 200, JSON.stringify(built.body));
+    assert.equal(built.body.message, 'Built and loaded CVE-2026-99310 on spare.');
+    assert.equal(JSON.stringify(built.body).includes('SHIRUDO_SRC_MARKER'), false);
+    assert.equal(JSON.stringify(built.body).includes(keysDir), false);
+    assert.deepEqual(urls, [
+      'https://api.github.com/repos/stevencoutts/shirudo-upatches/contents/cve/cve-2026-99310',
+      'https://raw.githubusercontent.com/stevencoutts/shirudo-upatches/main/cve/cve-2026-99310.bpf.c'
+    ]);
+    const compiles = calls.filter((item) => item.script.includes('gen-vmlinux-h'));
+    const loads = calls.filter((item) => item.script.includes('upatch load'));
+    assert.equal(compiles.length, 1);
+    assert.equal(compiles[0].script.includes('CVE-2026-99310.bpf.c'), true);
+    assert.equal(compiles[0].input.subarray(0, Buffer.byteLength(ownSource)).equals(Buffer.from(ownSource)), true);
+    assert.equal(loads.length, 1);
+    assert.equal(loads[0].host, '192.0.2.20');
+    assert.equal(loads[0].input.equals(Buffer.from('signed-build-bytes')), true);
   } finally {
     server.close();
     fs.rmSync(wrapper, { force: true });
